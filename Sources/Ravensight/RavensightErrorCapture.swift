@@ -63,16 +63,15 @@ enum RavensightErrorText {
     private static let ipv6Short = regex(
         "(?:\\b[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}\\b)?", .caseInsensitive)
     private static let longRun = regex("[A-Za-z0-9+/=_-]{32,}")
-    /// A word part (contract version 7): lowercase letters and digits,
-    /// CamelCase, or an acronym of 1 to 6 capitals or digits, under 32
-    /// characters. Outside an acronym its digits are one run of at most 4
-    /// at its end (slot2, Level2, 2026), so abc123def456 is not a word.
-    private static let wordParts = [
-        regex("^[a-z0-9]+$"),
-        regex("^[A-Z][a-z0-9]*(?:[A-Z][a-z0-9]+)*$"), regex("^[A-Z0-9]{1,6}$"),
-    ]
+    /// A word part (contract version 7): lowercase letters and digits under
+    /// 32 characters, CamelCase of any length, or an acronym of 1 to 6
+    /// capitals or digits. Outside an acronym its digits are one run of at
+    /// most 4 at its end (slot2, Level2, 2026), so abc123def456 is not a word.
+    private static let lowerPart = regex("^[a-z0-9]+$")
+    private static let camelPart = regex("^[A-Z][a-z0-9]*(?:[A-Z][a-z0-9]+)*$")
+    private static let acronymPart = regex("^[A-Z0-9]{1,6}$")
     private static let trailingNumber = regex("^[^0-9]*[0-9]{0,4}$")
-    private static let maxWord = 32
+    private static let maxLower = 32
 
     private static func hasDigit(_ text: String) -> Bool {
         return text.unicodeScalars.contains { $0.value >= 48 && $0.value <= 57 }
@@ -83,8 +82,9 @@ enum RavensightErrorText {
     }
 
     private static func isWordPart(_ word: String) -> Bool {
-        guard word.count < maxWord, wordParts.contains(where: { matches($0, word) }) else { return false }
-        return matches(wordParts[2], word) || matches(trailingNumber, word)
+        if matches(acronymPart, word) { return true }
+        let shaped = (word.count < maxLower && matches(lowerPart, word)) || matches(camelPart, word)
+        return shaped && matches(trailingNumber, word)
     }
 
     /// Made of words: split on "_" or "-", every part is empty or a word part.
@@ -102,19 +102,18 @@ enum RavensightErrorText {
         return after.hasPrefix("(") || after == " (" || before.hasSuffix(".") || before == "::"
     }
 
-    /// A run that is a file path, not a secret: a "/", every piece empty or
-    /// under 32 characters and made of words, and evidence: it starts with
-    /// "/" or `after` (the text right after the run) is "." and a letter or
-    /// digit, a file extension.
-    static func isPath(_ run: String, after: String) -> Bool {
+    /// A run that is a file path, not a secret: a "/", every piece made of
+    /// words, and evidence: it starts with "/", comes right after "." (a
+    /// host or a file name), or `after` (the two characters after the run)
+    /// is "." and a letter, a digit or "[" (an extension; "[" keeps a second
+    /// scrub the same when the next run became [token]).
+    static func isPath(_ run: String, before: String, after: String) -> Bool {
         guard run.contains("/") else { return false }
         let scalars = Array(after.unicodeScalars.prefix(2))
-        let extensionFollows = scalars.count == 2 && scalars[0] == "." &&
-            CharacterSet.alphanumerics.contains(scalars[1]) && scalars[1].isASCII
-        guard run.hasPrefix("/") || extensionFollows else { return false }
-        return run.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { piece in
-            piece.isEmpty || (piece.count < maxWord && isWords(piece))
-        }
+        let extensionFollows = scalars.count == 2 && scalars[0] == "." && scalars[1].isASCII &&
+            (CharacterSet.alphanumerics.contains(scalars[1]) || scalars[1] == "[")
+        guard run.hasPrefix("/") || before.hasSuffix(".") || extensionFollows else { return false }
+        return run.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { isWords($0) }
     }
 
     /// Each long run becomes [token] unless it is a name or a path. Indexes
@@ -128,7 +127,7 @@ enum RavensightErrorText {
             let after = ns.substring(with: NSRange(location: end, length: min(2, ns.length - end)))
             let start = max(0, match.range.location - 2)
             let before = ns.substring(with: NSRange(location: start, length: match.range.location - start))
-            if !(isName(run, before: before, after: after) || isPath(run, after: after)) {
+            if !(isName(run, before: before, after: after) || isPath(run, before: before, after: after)) {
                 result.replaceCharacters(in: match.range, with: "[token]")
             }
         }
