@@ -63,20 +63,24 @@ enum RavensightErrorText {
     private static let ipv6Short = regex(
         "(?:\\b[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}\\b)?", .caseInsensitive)
     private static let longRun = regex("[A-Za-z0-9+/=_-]{32,}")
-    /// A word part (contract version 7): lowercase letters and digits under
-    /// 32 characters, CamelCase of any length, or an acronym of 1 to 6
-    /// capitals or digits. Outside an acronym its digits are one run of at
-    /// most 4 at its end (slot2, Level2, 2026), so abc123def456 is not a word.
-    private static let lowerPart = regex("^[a-z0-9]+$")
-    private static let camelPart = regex("^[A-Z][a-z0-9]*(?:[A-Z][a-z0-9]+)*$")
-    private static let acronymPart = regex("^[A-Z0-9]{1,6}$")
+    // Contract version 7, ported from the server's errorScrub.js rule 6.
+    // Scrubbing wins on doubt. A word part is lowercase, CamelCase or an
+    // acronym (1 to 6 capitals or digits), always under 32 characters; its
+    // digits are one run of at most 4 at its end, and an acronym with both
+    // a capital and a digit is at most 3 characters (slot2, 2026, UE5; not
+    // abc123def456 or AB12).
+    private static let wordParts = [
+        regex("^[a-z0-9]+$"),
+        regex("^[A-Z][a-z0-9]*(?:[A-Z][a-z0-9]+)*$"), regex("^[A-Z0-9]{1,6}$"),
+    ]
     private static let trailingNumber = regex("^[^0-9]*[0-9]{0,4}$")
-    private static let maxLower = 32
-    /// A file extension after a path run: a dot, then 1 to 6 letters or
-    /// digits with no letter or digit after them, or a dot then "[".
-    private static let fileExtension = regex("^\\.(?:[A-Za-z0-9]{1,6}(?![A-Za-z0-9])|\\[)")
+    private static let capital = regex("[A-Z]")
+    /// A real file extension: "." and 1 to 6 letters or digits, then the end
+    /// or a character outside the run alphabet.
+    private static let fileExtension = regex("^\\.[A-Za-z0-9]{1,6}(?![A-Za-z0-9+/=_-])")
+    private static let maxWord = 32
 
-    private static func hasDigit(_ text: String) -> Bool {
+    private static func hasDigit<S: StringProtocol>(_ text: S) -> Bool {
         return text.unicodeScalars.contains { $0.value >= 48 && $0.value <= 57 }
     }
 
@@ -84,10 +88,12 @@ enum RavensightErrorText {
         return pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
-    private static func isWordPart(_ word: String) -> Bool {
-        if matches(acronymPart, word) { return true }
-        let shaped = (word.count < maxLower && matches(lowerPart, word)) || matches(camelPart, word)
-        return shaped && matches(trailingNumber, word)
+    private static func isWordPart(_ part: String) -> Bool {
+        guard (part as NSString).length < maxWord,
+              wordParts.contains(where: { matches($0, part) }),
+              matches(trailingNumber, part) else { return false }
+        let capsWithDigit = matches(wordParts[2], part) && matches(capital, part) && hasDigit(part)
+        return !(capsWithDigit && (part as NSString).length > 3)
     }
 
     /// Made of words: split on "_" or "-", every part is empty or a word part.
@@ -98,37 +104,35 @@ enum RavensightErrorText {
     }
 
     /// A name: no digit, no "/", made of words, and it reads as code: the
-    /// text after it starts with "(" or " (", or it comes right after "."
-    /// or "::".
+    /// text after starts with "(" or " (", or the text before ends with "."
+    /// or is "::". Quotes are not enough.
     static func isName(_ run: String, before: String, after: String) -> Bool {
         guard !hasDigit(run), !run.contains("/"), isWords(run) else { return false }
         return after.hasPrefix("(") || after.hasPrefix(" (") || before.hasSuffix(".") || before == "::"
     }
 
-    /// A run that is a file path, not a secret: a "/", every piece made of
-    /// words, and evidence: it starts with "/", comes right after "." (a
-    /// host or a file name), or `after` (up to eight characters after the
-    /// run) starts with a file extension (".gd", ".umap") or ".[" (keeps a
-    /// second scrub the same when the next run became [token]).
-    static func isPath(_ run: String, before: String, after: String) -> Bool {
-        guard run.contains("/") else { return false }
-        let extensionFollows = matches(fileExtension, after)
-        guard run.hasPrefix("/") || before.hasSuffix(".") || extensionFollows else { return false }
-        return run.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { isWords($0) }
+    /// A path: a "/", every piece empty or under 32 characters and made of
+    /// words, and evidence: it starts with "/" or `after` (up to eight
+    /// characters after the run) starts with a real file extension.
+    static func isPath(_ run: String, after: String) -> Bool {
+        guard run.contains("/"), run.hasPrefix("/") || matches(fileExtension, after) else { return false }
+        return run.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { piece in
+            piece.isEmpty || ((String(piece) as NSString).length < maxWord && isWords(piece))
+        }
     }
 
-    /// Each long run becomes [token] unless it is a name or a path. Indexes
-    /// are UTF-16, like the server's JavaScript.
+    /// Each long run becomes [token] unless it is a name or a path. Context
+    /// is two UTF-16 units before and eight after, like the server.
     private static func scrubLongRuns(_ text: String) -> String {
         let ns = text as NSString
         let result = NSMutableString(string: ns)
         for match in longRun.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
             let run = ns.substring(with: match.range)
-            let end = match.range.location + match.range.length
-            let after = ns.substring(with: NSRange(location: end, length: min(8, ns.length - end)))
             let start = max(0, match.range.location - 2)
             let before = ns.substring(with: NSRange(location: start, length: match.range.location - start))
-            if !(isName(run, before: before, after: after) || isPath(run, before: before, after: after)) {
+            let end = match.range.location + match.range.length
+            let after = ns.substring(with: NSRange(location: end, length: min(8, ns.length - end)))
+            if !(isName(run, before: before, after: after) || isPath(run, after: after)) {
                 result.replaceCharacters(in: match.range, with: "[token]")
             }
         }

@@ -9,19 +9,20 @@ version 7. No API change.
 
 - The scrub catches long secrets with no digit. A run of 32 or more
   characters from `A-Z a-z 0-9 + / = _ -` is kept only when it is a name
-  or a path. A name has no digit and no `/`, every `_` or `-` part is a
-  word (lowercase under 32 characters, CamelCase, or up to 6 capitals),
-  and it reads as code: it is followed by `(` or ` (`, or comes right after
-  `.` or `::`. A digit-free mixed-case, base64 or passphrase key now
-  becomes `[token]`, quoted or not.
-- A path is kept only with evidence: it starts with `/`, comes right after
-  `.` (a host or file name), or is followed by a file extension (a dot and
-  1 to 6 letters or digits, `.gd`, `.umap`), and every
-  piece is made of words (outside a short capitals word, a part's digits
-  are one run of at most 4 at its end, as in `slot2` or `Level2`).
-  `ab12cd/ef34gh/...` and `/v1/download/abc123def456/...` now become
-  `[token]`. A bare name with no call or member context and a relative
-  folder with no extension are scrubbed too; that is the accepted cost.
+  or a path; on doubt it becomes `[token]`. A word part is lowercase,
+  CamelCase or up to 6 capitals and digits, always under 32 characters,
+  with its digits one run of at most 4 at its end (and a capitals part
+  with a digit at most 3 characters, as in `UE5`). A name has no digit and
+  no `/`, every `_` or `-` part is a word, and it reads as code: followed
+  by `(` or ` (`, or right after `.` or `::`. A digit-free mixed-case,
+  base64 or passphrase key now becomes `[token]`, quoted or not.
+- A path is kept only with evidence: it starts with `/`, or is followed by
+  a real file extension (a dot, 1 to 6 letters or digits, then the end or
+  a character outside the run). Every piece is under 32 characters and
+  made of words. `ab12cd/ef34gh/...`, `/v1/download/abc123def456/...` and
+  `/AB12/CD34/...` now become `[token]`. A long name with no call or member
+  context, a name part of 32 or more characters and a relative folder with
+  no extension are scrubbed too; that is the accepted cost.
 - `Ravensight.log(_:level: .error)` is captured at severity `error`, as
   the Godot SDK sends `push_error()`. 0.7.0 and earlier sent `warning`. A
   full boot hold still drops a log line, never a crash, to make room.
