@@ -507,13 +507,15 @@ What is captured, each as one ordinary `error` event on your event meter:
 Before anything is saved or queued, messages, stacks and the trail are
 scrubbed on the device with the server's rules: emails become `[email]`,
 bearer tokens, JWTs, `gt_` keys and long token-like runs of 32 or more
-characters become `[token]` (a code name followed by `(` or after `.` or
-`::`, and a file path that starts with `/` or ends in a real extension,
-each part under 32 characters, are kept), IP addresses become `[ip]`, home
+characters become `[token]`. Only two kinds of long run are kept: a code
+name with no digit, followed by `(` or right after `.` or `::`, and a file
+path that starts with `/` or ends in a real extension. In both, every
+part between `_`, `-` or `/` is under 32 characters. IP addresses become `[ip]`, home
 folders (the whole name, spaces included) become `~`, and a URL loses its query, fragment and any user and
 password. Messages are cut to 200 characters and stacks to 2,000. The
-SDK's own requests and log lines are never captured. Swift symbol names of
-32 or more characters (with a digit, or one part that long) read as
+SDK's own requests and log lines are never captured. A long name outside a
+call or member place is scrubbed even with no digit, and Swift symbol names
+of 32 or more characters (with a digit, or one part that long) read as
 tokens under these rules and are scrubbed too; symbol files are a later step.
 
 ### Limits on the device

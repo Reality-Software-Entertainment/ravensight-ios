@@ -11,17 +11,32 @@ final class RavensightErrorTextTests: XCTestCase {
             let `in`: String
             let out: String
         }
+        let version: Int
         let cases: [Case]
     }
 
     func testEveryScrubVectorMatchesExactly() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "scrub-vectors", withExtension: "json", subdirectory: "Fixtures"))
         let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
-        XCTAssertGreaterThanOrEqual(vectors.cases.count, 20)
+        XCTAssertEqual(vectors.version, 7, "the contract version this SDK was built to")
+        XCTAssertGreaterThanOrEqual(vectors.cases.count, 59)
         for vector in vectors.cases {
             XCTAssertEqual(RavensightErrorText.scrub(vector.in), vector.out, vector.name)
             XCTAssertEqual(RavensightErrorText.scrub(vector.out), vector.out, "idempotent: \(vector.name)")
         }
+    }
+
+    func testTheContextAroundARunIsReadInUTF16LikeTheServer() {
+        // A combining mark after "(" makes one grapheme; the server reads code
+        // units, so the name is still in a call and is kept.
+        let call = "at Inventory_Slot_Long_Handler_ForTheMenu(\u{0301}x)"
+        XCTAssertEqual(RavensightErrorText.scrub(call), call)
+        let spaced = "at Inventory_Slot_Long_Handler_ForTheMenu (\u{0301}x)"
+        XCTAssertEqual(RavensightErrorText.scrub(spaced), spaced)
+        // A mark after the "." before the run: not a member place on the server.
+        XCTAssertEqual(
+            RavensightErrorText.scrub("at .\u{0301}Inventory_Slot_Long_Handler_ForTheMenu end"),
+            "at .\u{0301}[token] end")
     }
 
     func testALongPathWithADigitSurvivesInAStack() {

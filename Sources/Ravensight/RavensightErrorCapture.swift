@@ -44,9 +44,12 @@ enum RavensightErrorText {
     /// JWT-shaped strings and gt_ keys become [token]; emails become
     /// [email]; home directories become ~; IPv4, and IPv6 with a digit in
     /// it, become [ip]; a run of 32 or more [A-Za-z0-9+/=_-] characters
-    /// with a digit becomes [token] unless it is a path (it has a '/' and
-    /// every piece is empty or a path word under 32 characters). The binding
-    /// cases are docs/errors/scrub-vectors.json, copied into the tests.
+    /// becomes [token] unless it is a name (no digit, no '/', made of word
+    /// parts under 32 characters, followed by '(' or ' (' or right after '.'
+    /// or '::') or a path (a '/', every piece under 32 and made of words,
+    /// starting with '/' or followed by a real extension). Contract version
+    /// 7; see scrubLongRuns. The binding cases are
+    /// docs/errors/scrub-vectors.json, copied into the tests.
     private static let rules: [(NSRegularExpression, String)] = [
         (regex("\\b([a-z][a-z0-9+.-]*://)(?:[^\\s/?#@'\"<>]*@)?([^\\s?#'\"<>]*)(?:[?#][^\\s'\"<>]*)?", .caseInsensitive), "$1$2"),
         (regex("\\bBearer\\s+[A-Za-z0-9\\-._~+/]+=*", .caseInsensitive), "[token]"),
@@ -106,9 +109,14 @@ enum RavensightErrorText {
     /// A name: no digit, no "/", made of words, and it reads as code: the
     /// text after starts with "(" or " (", or the text before ends with "."
     /// or is "::". Quotes are not enough.
+    /// The context checks compare UTF-16 code units, as the server's
+    /// JavaScript does: a combining mark after "(" must not hide the call.
     static func isName(_ run: String, before: String, after: String) -> Bool {
         guard !hasDigit(run), !run.contains("/"), isWords(run) else { return false }
-        return after.hasPrefix("(") || after.hasPrefix(" (") || before.hasSuffix(".") || before == "::"
+        let a = Array(after.utf16), b = Array(before.utf16)
+        let open: UInt16 = 0x28, space: UInt16 = 0x20, dot: UInt16 = 0x2E, colon: UInt16 = 0x3A
+        return a.first == open || (a.count >= 2 && a[0] == space && a[1] == open) ||
+            b.last == dot || b == [colon, colon]
     }
 
     /// A path: a "/", every piece empty or under 32 characters and made of
