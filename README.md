@@ -507,8 +507,9 @@ What is captured, each as one ordinary `error` event on your event meter:
 Before anything is saved or queued, messages, stacks and the trail are
 scrubbed on the device with the server's rules: emails become `[email]`,
 bearer tokens, JWTs, `gt_` keys and long token-like runs of 32 or more
-characters become `[token]` (a plain name, and a file path that starts
-with `/` or ends in an extension, are kept), IP addresses become `[ip]`, home
+characters become `[token]` (a code name followed by `(` or after `.` or
+`::`, and a file path that starts with `/` or ends in an extension, are
+kept), IP addresses become `[ip]`, home
 folders (the whole name, spaces included) become `~`, and a URL loses its query, fragment and any user and
 password. Messages are cut to 200 characters and stacks to 2,000. The
 SDK's own requests and log lines are never captured. Swift symbol names of

@@ -64,12 +64,14 @@ enum RavensightErrorText {
         "(?:\\b[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}\\b)?", .caseInsensitive)
     private static let longRun = regex("[A-Za-z0-9+/=_-]{32,}")
     /// A word part (contract version 7): lowercase letters and digits,
-    /// CamelCase, or an acronym of 1 to 6 capitals or digits. Random mixed
-    /// case fails, so a secret is a token with or without a digit.
+    /// CamelCase, or an acronym of 1 to 6 capitals or digits, under 32
+    /// characters. Outside an acronym its digits are one run of at most 4
+    /// at its end (slot2, Level2, 2026), so abc123def456 is not a word.
     private static let wordParts = [
         regex("^[a-z0-9]+$"),
         regex("^[A-Z][a-z0-9]*(?:[A-Z][a-z0-9]+)*$"), regex("^[A-Z0-9]{1,6}$"),
     ]
+    private static let trailingNumber = regex("^[^0-9]*[0-9]{0,4}$")
     private static let maxWord = 32
 
     private static func hasDigit(_ text: String) -> Bool {
@@ -80,20 +82,24 @@ enum RavensightErrorText {
         return pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
-    /// Made of words: split on "_" or "-", every part is empty or a word
-    /// part under 32 characters.
+    private static func isWordPart(_ word: String) -> Bool {
+        guard word.count < maxWord, wordParts.contains(where: { matches($0, word) }) else { return false }
+        return matches(wordParts[2], word) || matches(trailingNumber, word)
+    }
+
+    /// Made of words: split on "_" or "-", every part is empty or a word part.
     private static func isWords<S: StringProtocol>(_ text: S) -> Bool {
         return text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "_" || $0 == "-" }).allSatisfy { part in
-            if part.isEmpty { return true }
-            guard part.count < maxWord else { return false }
-            let word = String(part)
-            return wordParts.contains { matches($0, word) }
+            part.isEmpty || isWordPart(String(part))
         }
     }
 
-    /// A name: no digit, no "/", made of words.
-    static func isName(_ run: String) -> Bool {
-        return !hasDigit(run) && !run.contains("/") && isWords(run)
+    /// A name: no digit, no "/", made of words, and it reads as code: the
+    /// two characters after it start with "(" or are " (", or it comes
+    /// right after "." or "::".
+    static func isName(_ run: String, before: String, after: String) -> Bool {
+        guard !hasDigit(run), !run.contains("/"), isWords(run) else { return false }
+        return after.hasPrefix("(") || after == " (" || before.hasSuffix(".") || before == "::"
     }
 
     /// A run that is a file path, not a secret: a "/", every piece empty or
@@ -111,7 +117,8 @@ enum RavensightErrorText {
         }
     }
 
-    /// Each long run becomes [token] unless it is a name or a path.
+    /// Each long run becomes [token] unless it is a name or a path. Indexes
+    /// are UTF-16, like the server's JavaScript.
     private static func scrubLongRuns(_ text: String) -> String {
         let ns = text as NSString
         let result = NSMutableString(string: ns)
@@ -119,7 +126,9 @@ enum RavensightErrorText {
             let run = ns.substring(with: match.range)
             let end = match.range.location + match.range.length
             let after = ns.substring(with: NSRange(location: end, length: min(2, ns.length - end)))
-            if !(isName(run) || isPath(run, after: after)) {
+            let start = max(0, match.range.location - 2)
+            let before = ns.substring(with: NSRange(location: start, length: match.range.location - start))
+            if !(isName(run, before: before, after: after) || isPath(run, after: after)) {
                 result.replaceCharacters(in: match.range, with: "[token]")
             }
         }

@@ -9,13 +9,18 @@ version 7. No API change.
 
 - The scrub catches long secrets with no digit. A run of 32 or more
   characters from `A-Z a-z 0-9 + / = _ -` is kept only when it is a name
-  (no digit, no `/`, every `_` or `-` part a lowercase, CamelCase or short
-  capitals word under 32 characters) or a path. A digit-free mixed-case or
-  base64 key now becomes `[token]`.
+  or a path. A name has no digit and no `/`, every `_` or `-` part is a
+  lowercase, CamelCase or short capitals word under 32 characters, and it
+  reads as code: it is followed by `(` or ` (`, or comes right after `.`
+  or `::`. A digit-free mixed-case, base64 or passphrase key now becomes
+  `[token]`, quoted or not.
 - A path is kept only with evidence: it starts with `/` or is followed by a
-  file extension. A secret shaped like `ab12cd/ef34gh/...` now becomes
-  `[token]`. A name part of 32 or more characters and a relative folder
-  with no extension are scrubbed too; that is the accepted cost.
+  file extension, and no piece looks like a blob (outside a short capitals
+  word, a part's digits are one run of at most 4 at its end, as in `slot2`
+  or `Level2`). `ab12cd/ef34gh/...` and `/v1/download/abc123def456/...` now
+  become `[token]`. A name part of 32 or more characters, a bare name with
+  no call or member context and a relative folder with no extension are
+  scrubbed too; that is the accepted cost.
 - `Ravensight.log(_:level: .error)` is captured at severity `error`, as
   the Godot SDK sends `push_error()`. 0.7.0 and earlier sent `warning`. A
   full boot hold still drops a log line, never a crash, to make room.
