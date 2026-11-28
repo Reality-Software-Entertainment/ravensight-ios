@@ -95,7 +95,7 @@ final class RavensightErrorTextTests: XCTestCase {
         XCTAssertEqual(trail.lines.count, 20)
         XCTAssertEqual(trail.lines.first, "+5 track event_5")
         XCTAssertEqual(trail.lines.last, "+24 track event_24")
-        trail.add(level: "info", text: "mail jane@example.com\n" + String(repeating: "x", count: 300), elapsedMs: 30)
+        trail.add(level: "info", text: "mail jane@example.com\n" + String(repeating: "x ", count: 150), elapsedMs: 30)
         XCTAssertTrue(trail.lines.last!.hasPrefix("+30 info mail [email] x"))
         XCTAssertEqual(trail.lines.last!.count, 120)
         XCTAssertLessThanOrEqual(trail.text.count, 1500)
@@ -106,8 +106,8 @@ final class RavensightErrorTextTests: XCTestCase {
     func testTheEventShapeIsTopLevelScrubbedAndCut() {
         let capture = RavensightCapture(
             source: "crash", severity: "critical",
-            message: "boom at /Users/jacob/x " + String(repeating: "m", count: 300),
-            stack: String(repeating: "s", count: 3000), type: "NSRangeException")
+            message: "boom at /Users/jacob/x " + String(repeating: "m ", count: 150),
+            stack: String(repeating: "s ", count: 1500), type: "NSRangeException")
         let built = RavensightErrorText.eventData(capture, trail: "+1 track a")
         XCTAssertEqual(built.data["rs_kind"] as? String, "error")
         XCTAssertEqual(built.data["rs_severity"] as? String, "critical")

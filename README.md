@@ -68,7 +68,7 @@ Or add it to your `Package.swift` yourself:
 dependencies: [
     .package(
         url: "https://github.com/Reality-Software-Entertainment/ravensight-ios.git",
-        from: "0.7.0"
+        from: "0.7.1"
     ),
 ],
 targets: [
@@ -497,7 +497,7 @@ What is captured, each as one ordinary `error` event on your event meter:
   thread as `binary +offset`, never the full call stack tree. The SDK
   installs no signal handler.
 * **`Ravensight.log(message, level: .error)`** is captured with `rs_source`
-  `log` at `warning`.
+  `log` at `error` (0.7.0 and earlier sent `warning`).
 
 `Ravensight.trackError` is unchanged: it sends what you wrote, with no
 `rs_source`, and is never blocked by the switch.
@@ -506,13 +506,14 @@ What is captured, each as one ordinary `error` event on your event meter:
 
 Before anything is saved or queued, messages, stacks and the trail are
 scrubbed on the device with the server's rules: emails become `[email]`,
-bearer tokens, JWTs, `gt_` keys and long token-like runs with a digit
-become `[token]` (a file path is kept), IP addresses become `[ip]`, home
+bearer tokens, JWTs, `gt_` keys and long token-like runs of 32 or more
+characters become `[token]` (a plain name, and a file path that starts
+with `/` or ends in an extension, are kept), IP addresses become `[ip]`, home
 folders (the whole name, spaces included) become `~`, and a URL loses its query, fragment and any user and
 password. Messages are cut to 200 characters and stacks to 2,000. The
 SDK's own requests and log lines are never captured. Swift symbol names of
-32 or more characters that contain a digit read as tokens under these rules
-and are scrubbed too; symbol files are a later step.
+32 or more characters (with a digit, or one name part that long) read as
+tokens under these rules and are scrubbed too; symbol files are a later step.
 
 ### Limits on the device
 

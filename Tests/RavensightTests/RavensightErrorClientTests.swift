@@ -319,7 +319,7 @@ final class RavensightErrorClientTests: XCTestCase {
         XCTAssertEqual(trail, "+0 track level_started\n+2000 info loading boss from ~/game")
     }
 
-    func testTheLogCallCapturesAnErrorLineAsAWarning() {
+    func testTheLogCallCapturesAnErrorLineAsAnError() {
         let transport = transport()
         let client = makeClient(transport)
         client.start()
@@ -331,7 +331,8 @@ final class RavensightErrorClientTests: XCTestCase {
         let sent = errors(transport)
         XCTAssertEqual(sent.count, 1)
         XCTAssertEqual(sent.first?["rs_source"] as? String, "log")
-        XCTAssertEqual(sent.first?["rs_severity"] as? String, "warning")
+        // Contract version 7 (D10): a log line at error level is an error, as in Godot.
+        XCTAssertEqual(sent.first?["rs_severity"] as? String, "error")
         XCTAssertEqual(sent.first?["rs_message"] as? String, "save failed for [email]")
     }
 

@@ -63,13 +63,14 @@ enum RavensightErrorText {
     private static let ipv6Short = regex(
         "(?:\\b[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}\\b)?", .caseInsensitive)
     private static let longRun = regex("[A-Za-z0-9+/=_-]{32,}")
-    /// A path word is one or more parts joined by "_" or "-", each part
-    /// lowercase, CamelCase, or an acronym of 1 to 6 capitals or digits.
-    private static let pathParts = [
+    /// A word part (contract version 7): lowercase letters and digits,
+    /// CamelCase, or an acronym of 1 to 6 capitals or digits. Random mixed
+    /// case fails, so a secret is a token with or without a digit.
+    private static let wordParts = [
         regex("^[a-z0-9]+$"),
         regex("^[A-Z][a-z0-9]*(?:[A-Z][a-z0-9]+)*$"), regex("^[A-Z0-9]{1,6}$"),
     ]
-    private static let maxPathWord = 32
+    private static let maxWord = 32
 
     private static func hasDigit(_ text: String) -> Bool {
         return text.unicodeScalars.contains { $0.value >= 48 && $0.value <= 57 }
@@ -79,17 +80,50 @@ enum RavensightErrorText {
         return pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
-    /// A run that is a file path, not a secret.
-    static func isPath(_ run: String) -> Bool {
+    /// Made of words: split on "_" or "-", every part is empty or a word
+    /// part under 32 characters.
+    private static func isWords<S: StringProtocol>(_ text: S) -> Bool {
+        return text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "_" || $0 == "-" }).allSatisfy { part in
+            if part.isEmpty { return true }
+            guard part.count < maxWord else { return false }
+            let word = String(part)
+            return wordParts.contains { matches($0, word) }
+        }
+    }
+
+    /// A name: no digit, no "/", made of words.
+    static func isName(_ run: String) -> Bool {
+        return !hasDigit(run) && !run.contains("/") && isWords(run)
+    }
+
+    /// A run that is a file path, not a secret: a "/", every piece empty or
+    /// under 32 characters and made of words, and evidence: it starts with
+    /// "/" or `after` (the text right after the run) is "." and a letter or
+    /// digit, a file extension.
+    static func isPath(_ run: String, after: String) -> Bool {
         guard run.contains("/") else { return false }
+        let scalars = Array(after.unicodeScalars.prefix(2))
+        let extensionFollows = scalars.count == 2 && scalars[0] == "." &&
+            CharacterSet.alphanumerics.contains(scalars[1]) && scalars[1].isASCII
+        guard run.hasPrefix("/") || extensionFollows else { return false }
         return run.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { piece in
-            if piece.isEmpty { return true }
-            guard piece.count < maxPathWord else { return false }
-            return piece.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "_" || $0 == "-" }).allSatisfy { part in
-                let word = String(part)
-                return !word.isEmpty && pathParts.contains { matches($0, word) }
+            piece.isEmpty || (piece.count < maxWord && isWords(piece))
+        }
+    }
+
+    /// Each long run becomes [token] unless it is a name or a path.
+    private static func scrubLongRuns(_ text: String) -> String {
+        let ns = text as NSString
+        let result = NSMutableString(string: ns)
+        for match in longRun.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
+            let run = ns.substring(with: match.range)
+            let end = match.range.location + match.range.length
+            let after = ns.substring(with: NSRange(location: end, length: min(2, ns.length - end)))
+            if !(isName(run) || isPath(run, after: after)) {
+                result.replaceCharacters(in: match.range, with: "[token]")
             }
         }
+        return result as String
     }
 
     /// Replaces each match with what transform returns for it.
@@ -122,7 +156,7 @@ enum RavensightErrorText {
             text = pattern.stringByReplacingMatches(in: text, range: range, withTemplate: template)
         }
         text = replace(ipv6Short, in: text) { hasDigit($0) ? "[ip]" : $0 }
-        return replace(longRun, in: text) { hasDigit($0) && !isPath($0) ? "[token]" : $0 }
+        return scrubLongRuns(text)
     }
 
     /// Cut to four times max, scrub, then cut to max. The first cut keeps
