@@ -15,7 +15,8 @@ version 7. No API change.
   `.` or `::`. A digit-free mixed-case, base64 or passphrase key now
   becomes `[token]`, quoted or not.
 - A path is kept only with evidence: it starts with `/`, comes right after
-  `.` (a host or file name), or is followed by a file extension, and every
+  `.` (a host or file name), or is followed by a file extension (a dot and
+  1 to 6 letters or digits, `.gd`, `.umap`), and every
   piece is made of words (outside a short capitals word, a part's digits
   are one run of at most 4 at its end, as in `slot2` or `Level2`).
   `ab12cd/ef34gh/...` and `/v1/download/abc123def456/...` now become

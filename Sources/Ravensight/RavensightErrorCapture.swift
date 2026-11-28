@@ -72,6 +72,9 @@ enum RavensightErrorText {
     private static let acronymPart = regex("^[A-Z0-9]{1,6}$")
     private static let trailingNumber = regex("^[^0-9]*[0-9]{0,4}$")
     private static let maxLower = 32
+    /// A file extension after a path run: a dot, then 1 to 6 letters or
+    /// digits with no letter or digit after them, or a dot then "[".
+    private static let fileExtension = regex("^\\.(?:[A-Za-z0-9]{1,6}(?![A-Za-z0-9])|\\[)")
 
     private static func hasDigit(_ text: String) -> Bool {
         return text.unicodeScalars.contains { $0.value >= 48 && $0.value <= 57 }
@@ -95,23 +98,21 @@ enum RavensightErrorText {
     }
 
     /// A name: no digit, no "/", made of words, and it reads as code: the
-    /// two characters after it start with "(" or are " (", or it comes
-    /// right after "." or "::".
+    /// text after it starts with "(" or " (", or it comes right after "."
+    /// or "::".
     static func isName(_ run: String, before: String, after: String) -> Bool {
         guard !hasDigit(run), !run.contains("/"), isWords(run) else { return false }
-        return after.hasPrefix("(") || after == " (" || before.hasSuffix(".") || before == "::"
+        return after.hasPrefix("(") || after.hasPrefix(" (") || before.hasSuffix(".") || before == "::"
     }
 
     /// A run that is a file path, not a secret: a "/", every piece made of
     /// words, and evidence: it starts with "/", comes right after "." (a
-    /// host or a file name), or `after` (the two characters after the run)
-    /// is "." and a letter, a digit or "[" (an extension; "[" keeps a second
-    /// scrub the same when the next run became [token]).
+    /// host or a file name), or `after` (up to eight characters after the
+    /// run) starts with a file extension (".gd", ".umap") or ".[" (keeps a
+    /// second scrub the same when the next run became [token]).
     static func isPath(_ run: String, before: String, after: String) -> Bool {
         guard run.contains("/") else { return false }
-        let scalars = Array(after.unicodeScalars.prefix(2))
-        let extensionFollows = scalars.count == 2 && scalars[0] == "." && scalars[1].isASCII &&
-            (CharacterSet.alphanumerics.contains(scalars[1]) || scalars[1] == "[")
+        let extensionFollows = matches(fileExtension, after)
         guard run.hasPrefix("/") || before.hasSuffix(".") || extensionFollows else { return false }
         return run.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { isWords($0) }
     }
@@ -124,7 +125,7 @@ enum RavensightErrorText {
         for match in longRun.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
             let run = ns.substring(with: match.range)
             let end = match.range.location + match.range.length
-            let after = ns.substring(with: NSRange(location: end, length: min(2, ns.length - end)))
+            let after = ns.substring(with: NSRange(location: end, length: min(8, ns.length - end)))
             let start = max(0, match.range.location - 2)
             let before = ns.substring(with: NSRange(location: start, length: match.range.location - start))
             if !(isName(run, before: before, after: after) || isPath(run, before: before, after: after)) {
