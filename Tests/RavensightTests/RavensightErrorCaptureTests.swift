@@ -19,7 +19,7 @@ final class RavensightErrorTextTests: XCTestCase {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "scrub-vectors", withExtension: "json", subdirectory: "Fixtures"))
         let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
         XCTAssertEqual(vectors.version, 7, "the contract version this SDK was built to")
-        XCTAssertGreaterThanOrEqual(vectors.cases.count, 59)
+        XCTAssertGreaterThanOrEqual(vectors.cases.count, 68)
         for vector in vectors.cases {
             XCTAssertEqual(RavensightErrorText.scrub(vector.in), vector.out, vector.name)
             XCTAssertEqual(RavensightErrorText.scrub(vector.out), vector.out, "idempotent: \(vector.name)")
@@ -27,12 +27,16 @@ final class RavensightErrorTextTests: XCTestCase {
     }
 
     func testTheContextAroundARunIsReadInUTF16LikeTheServer() {
-        // A combining mark after "(" makes one grapheme; the server reads code
-        // units, so the name is still in a call and is kept.
-        let call = "at Inventory_Slot_Long_Handler_ForTheMenu(\u{0301}x)"
-        XCTAssertEqual(RavensightErrorText.scrub(call), call)
-        let spaced = "at Inventory_Slot_Long_Handler_ForTheMenu (\u{0301}x)"
-        XCTAssertEqual(RavensightErrorText.scrub(spaced), spaced)
+        // A combining mark right after "(" fails closed: not a call, as on
+        // the server. A plain "(" is still a call.
+        XCTAssertEqual(
+            RavensightErrorText.scrub("at Inventory_Slot_Long_Handler_ForTheMenu(\u{0301}x)"),
+            "at [token](\u{0301}x)")
+        XCTAssertEqual(
+            RavensightErrorText.scrub("at Inventory_Slot_Long_Handler_ForTheMenu (\u{0301}x)"),
+            "at [token] (\u{0301}x)")
+        let plain = "at Inventory_Slot_Long_Handler_ForTheMenu(x)"
+        XCTAssertEqual(RavensightErrorText.scrub(plain), plain)
         // A mark after the "." before the run: not a member place on the server.
         XCTAssertEqual(
             RavensightErrorText.scrub("at .\u{0301}Inventory_Slot_Long_Handler_ForTheMenu end"),

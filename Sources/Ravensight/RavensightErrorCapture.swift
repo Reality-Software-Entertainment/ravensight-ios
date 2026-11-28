@@ -58,7 +58,7 @@ enum RavensightErrorText {
         (regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"), "[email]"),
         // A home folder is the whole segment up to the next slash, quote, <,
         // >, ':' or end of line, spaces included (contract 5).
-        (regex("\\b[A-Za-z]:[\\\\/](?:Users|Documents and Settings)[\\\\/][^/\\\\'\"<>:\\r\\n]+", .caseInsensitive), "~"),
+        (regex("[A-Za-z]:[\\\\/](?:Users|Documents and Settings)[\\\\/][^/\\\\'\"<>:\\r\\n]+", .caseInsensitive), "~"),
         (regex("/(?:Users|home)/[^/\\\\'\"<>:\\r\\n]+"), "~"),
         (regex("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b"), "[ip]"),
         (regex("\\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\\b", .caseInsensitive), "[ip]"),
@@ -106,17 +106,37 @@ enum RavensightErrorText {
         }
     }
 
+    /// A path piece has no empty part (no doubled, leading or trailing "_"
+    /// or "-"), as in version 6.
+    private static func isPathWords<S: StringProtocol>(_ text: S) -> Bool {
+        return text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "_" || $0 == "-" }).allSatisfy { part in
+            !part.isEmpty && isWordPart(String(part))
+        }
+    }
+
+    /// A combining mark in U+0300-036F, U+1AB0-1AFF, U+1DC0-1DFF,
+    /// U+20D0-20FF or U+FE20-FE2F.
+    private static func isCombiningMark(_ unit: UInt16) -> Bool {
+        return (0x0300...0x036F).contains(unit) || (0x1AB0...0x1AFF).contains(unit) ||
+            (0x1DC0...0x1DFF).contains(unit) || (0x20D0...0x20FF).contains(unit) || (0xFE20...0xFE2F).contains(unit)
+    }
+
+    /// A "(" at `at` with no combining mark right after it (fails closed).
+    private static func callAt(_ a: [UInt16], _ at: Int) -> Bool {
+        guard at < a.count, a[at] == 0x28 else { return false }
+        return at + 1 >= a.count || !isCombiningMark(a[at + 1])
+    }
+
     /// A name: no digit, no "/", made of words, and it reads as code: the
-    /// text after starts with "(" or " (", or the text before ends with "."
-    /// or is "::". Quotes are not enough.
-    /// The context checks compare UTF-16 code units, as the server's
-    /// JavaScript does: a combining mark after "(" must not hide the call.
+    /// text after starts with "(" or " (" (and no combining mark follows
+    /// the "("), or the text before ends with "." or is "::". Quotes are
+    /// not enough. The context is read in UTF-16 code units, as the
+    /// server's JavaScript reads it.
     static func isName(_ run: String, before: String, after: String) -> Bool {
         guard !hasDigit(run), !run.contains("/"), isWords(run) else { return false }
         let a = Array(after.utf16), b = Array(before.utf16)
-        let open: UInt16 = 0x28, space: UInt16 = 0x20, dot: UInt16 = 0x2E, colon: UInt16 = 0x3A
-        return a.first == open || (a.count >= 2 && a[0] == space && a[1] == open) ||
-            b.last == dot || b == [colon, colon]
+        let space: UInt16 = 0x20, dot: UInt16 = 0x2E, colon: UInt16 = 0x3A
+        return callAt(a, 0) || (a.first == space && callAt(a, 1)) || b.last == dot || b == [colon, colon]
     }
 
     /// A path: a "/", every piece empty or under 32 characters and made of
@@ -125,7 +145,7 @@ enum RavensightErrorText {
     static func isPath(_ run: String, after: String) -> Bool {
         guard run.contains("/"), run.hasPrefix("/") || matches(fileExtension, after) else { return false }
         return run.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { piece in
-            piece.isEmpty || ((String(piece) as NSString).length < maxWord && isWords(piece))
+            piece.isEmpty || ((String(piece) as NSString).length < maxWord && isPathWords(piece))
         }
     }
 

@@ -23,6 +23,10 @@ version 7. No API change.
   `/AB12/CD34/...` now become `[token]`. A long name with no call or member
   context, a name part of 32 or more characters and a relative folder with
   no extension are scrubbed too; that is the accepted cost.
+- A call counts only when no combining mark follows the `(`, a path piece
+  has no doubled, leading or trailing `_` or `-`, and a Windows home is
+  scrubbed after a digit too (`1C:\Users\ann` becomes `1~`). Each only
+  scrubs more.
 - `Ravensight.log(_:level: .error)` is captured at severity `error`, as
   the Godot SDK sends `push_error()`. 0.7.0 and earlier sent `warning`. A
   full boot hold still drops a log line, never a crash, to make room.
