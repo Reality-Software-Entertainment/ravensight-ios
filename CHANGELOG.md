@@ -27,6 +27,8 @@ version 7. No API change.
   has no doubled, leading or trailing `_` or `-`, and a Windows home is
   scrubbed after a digit too (`1C:\Users\ann` becomes `1~`). Each only
   scrubs more.
+- A URL loses its user info up to the last `@` (`user:pa@ss@host`), and an
+  empty home folder name (`C:\Users\/...`) still becomes `~`.
 - `Ravensight.log(_:level: .error)` is captured at severity `error`, as
   the Godot SDK sends `push_error()`. 0.7.0 and earlier sent `warning`. A
   full boot hold still drops a log line, never a crash, to make room.

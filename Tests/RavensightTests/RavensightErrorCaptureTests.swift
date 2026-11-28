@@ -19,7 +19,7 @@ final class RavensightErrorTextTests: XCTestCase {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "scrub-vectors", withExtension: "json", subdirectory: "Fixtures"))
         let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
         XCTAssertEqual(vectors.version, 7, "the contract version this SDK was built to")
-        XCTAssertGreaterThanOrEqual(vectors.cases.count, 68)
+        XCTAssertGreaterThanOrEqual(vectors.cases.count, 70)
         for vector in vectors.cases {
             XCTAssertEqual(RavensightErrorText.scrub(vector.in), vector.out, vector.name)
             XCTAssertEqual(RavensightErrorText.scrub(vector.out), vector.out, "idempotent: \(vector.name)")

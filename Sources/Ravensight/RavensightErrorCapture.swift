@@ -51,15 +51,15 @@ enum RavensightErrorText {
     /// 7; see scrubLongRuns. The binding cases are
     /// docs/errors/scrub-vectors.json, copied into the tests.
     private static let rules: [(NSRegularExpression, String)] = [
-        (regex("\\b([a-z][a-z0-9+.-]*://)(?:[^\\s/?#@'\"<>]*@)?([^\\s?#'\"<>]*)(?:[?#][^\\s'\"<>]*)?", .caseInsensitive), "$1$2"),
+        (regex("\\b([a-z][a-z0-9+.-]*://)(?:[^\\s/?#'\"<>]*@)?([^\\s?#'\"<>]*)(?:[?#][^\\s'\"<>]*)?", .caseInsensitive), "$1$2"),
         (regex("\\bBearer\\s+[A-Za-z0-9\\-._~+/]+=*", .caseInsensitive), "[token]"),
         (regex("\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*"), "[token]"),
         (regex("\\bgt_[A-Za-z0-9_]+"), "[token]"),
         (regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"), "[email]"),
         // A home folder is the whole segment up to the next slash, quote, <,
         // >, ':' or end of line, spaces included (contract 5).
-        (regex("[A-Za-z]:[\\\\/](?:Users|Documents and Settings)[\\\\/][^/\\\\'\"<>:\\r\\n]+", .caseInsensitive), "~"),
-        (regex("/(?:Users|home)/[^/\\\\'\"<>:\\r\\n]+"), "~"),
+        (regex("[A-Za-z]:[\\\\/](?:Users|Documents and Settings)[\\\\/][^/\\\\'\"<>:\\r\\n]*", .caseInsensitive), "~"),
+        (regex("/(?:Users|home)/[^/\\\\'\"<>:\\r\\n]*"), "~"),
         (regex("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b"), "[ip]"),
         (regex("\\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\\b", .caseInsensitive), "[ip]"),
     ]
