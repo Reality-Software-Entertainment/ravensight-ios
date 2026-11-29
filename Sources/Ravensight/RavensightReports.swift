@@ -309,7 +309,9 @@ extension RavensightClient {
     /// opened within 10 seconds. Server codes pass through ("report_limit",
     /// "event_limit", "attachments_unavailable", "feature_disabled",
     /// "submission_conflict", "upload_limit", "upload_closed"), plus
-    /// "upload_failed" when the upload itself failed, "report_canceled",
+    /// "invalid_upload" when the upload address was refused (before
+    /// anything is sent), "upload_failed" when the upload itself failed
+    /// (any answer outside 2xx, a redirect included), "report_canceled",
     /// and "report_processing" when the screenshot was still being checked
     /// after the status checks ran out (submit again later to check).
     /// The completion is delivered on the main queue.
@@ -510,8 +512,10 @@ extension RavensightClient {
                 finish(.failure(self.reportFailure(response, step: "upload authorization")))
                 return
             }
-            guard url.hasPrefix("https://") else {
-                finish(.failure(RavensightError(code: "upload_failed", status: 0, message: "the upload address is not https")))
+            // Checked before any connection is opened: a refused address
+            // sends nothing. The message never repeats the signed address.
+            guard RavensightClient.uploadAddressAllowed(url) else {
+                finish(.failure(RavensightError(code: "invalid_upload", status: 0, message: "the upload address is not a Ravensight file host")))
                 return
             }
             if self.refusedWhileStopped(finish, token: token) { return }
@@ -544,7 +548,55 @@ extension RavensightClient {
         }
     }
 
+    // MARK: Upload host check, version 1
+
+    /// Our own file host.
+    static let uploadAllowedHosts = ["files.ravensight.io"]
+    /// SHA-256 (lower-case hex) of the storage hosts the API signs for today,
+    /// kept until our own files host is switched on; see the platform's files
+    /// domain plan. Listed by digest so this public source names no host.
+    static let uploadLegacyHostSha256 = [
+        "122a74a5f5c4b2117d5164b9ee95b65acdcf84a07cd7f61f9c7866e77dce5d3b",
+        "06c38eaa529f42579c9f1c736ab9dedcb576ed537a927fc107ba49db7ba6e5b6",
+        "d6659f726f4a58691c4004f477056bc8ea49bbc3a2e5215b7fea69cb0224a649",
+    ]
+    static let uploadAddressMaxLength = 8192
+
+    /// Whether a screenshot may be uploaded to this address: the upload host
+    /// check, version 1, step by step. Pure, no network.
+    static func uploadAddressAllowed(
+        _ url: String,
+        allowedHosts: [String] = uploadAllowedHosts,
+        legacyHostSha256: [String] = uploadLegacyHostSha256
+    ) -> Bool {
+        let bytes = Array(url.utf8)
+        // 1 and 2: 1 to 8192 characters, each printable ASCII (0x21 to 0x7E).
+        // Every non-ASCII character is refused, so bytes and characters agree.
+        guard !bytes.isEmpty, bytes.count <= uploadAddressMaxLength,
+              bytes.allSatisfy({ $0 >= 0x21 && $0 <= 0x7E }) else { return false }
+        // 3: no user info, no backslash, no fragment, anywhere.
+        guard !bytes.contains(where: { $0 == UInt8(ascii: "@") || $0 == UInt8(ascii: "\\") || $0 == UInt8(ascii: "#") }) else { return false }
+        // 4: exactly "https://", lower case.
+        let scheme = Array("https://".utf8)
+        guard bytes.starts(with: scheme) else { return false }
+        // 5: the host runs to the first "/" or the end.
+        let rest = bytes[scheme.count...]
+        let host = rest.prefix { $0 != UInt8(ascii: "/") }
+        // 6: not empty, only A-Z a-z 0-9 . -
+        guard !host.isEmpty, host.allSatisfy({ byte in
+            (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x61 && byte <= 0x7A) || (byte >= 0x30 && byte <= 0x39)
+                || byte == UInt8(ascii: ".") || byte == UInt8(ascii: "-")
+        }) else { return false }
+        // 7: ASCII lower case.
+        let lower = host.map { ($0 >= 0x41 && $0 <= 0x5A) ? $0 + 0x20 : $0 }
+        let name = String(decoding: lower, as: UTF8.self)
+        // 8: an exact match, or the digest of a legacy host.
+        if allowedHosts.contains(name) { return true }
+        return legacyHostSha256.contains(RavensightReport.sha256Hex(Data(lower)))
+    }
+
     /// A multipart/form-data POST of the presigned fields, then the file.
+    /// It never follows a redirect: a 3xx is a failed upload.
     static func multipartUpload(url: String, fields: [String: Any], file: Data) -> RavensightRequest {
         let boundary = "ravensight" + RavensightReport.mintClientId()
         var body = Data()
@@ -559,7 +611,8 @@ extension RavensightClient {
             method: "POST",
             url: url,
             headers: ["Content-Type": "multipart/form-data; boundary=\(boundary)"],
-            body: body
+            body: body,
+            followRedirects: false
         )
     }
 }

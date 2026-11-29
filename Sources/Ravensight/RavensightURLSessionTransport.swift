@@ -16,6 +16,11 @@ public final class RavensightURLSessionTransport: RavensightTransport, Sendable 
         session = URLSession(configuration: configuration)
     }
 
+    /// For tests: a session on the given configuration.
+    init(configuration: URLSessionConfiguration) {
+        session = URLSession(configuration: configuration)
+    }
+
     public func send(_ request: RavensightRequest, completion: @escaping (RavensightResponse) -> Void) {
         guard let url = URL(string: request.url) else {
             completion(.networkFailure("invalid url"))
@@ -40,6 +45,24 @@ public final class RavensightURLSessionTransport: RavensightTransport, Sendable 
                 completion(.networkFailure(error?.localizedDescription ?? "network error"))
             }
         }
+        if !request.followRedirects {
+            task.delegate = RavensightRedirectRefusal.shared
+        }
         task.resume()
+    }
+}
+
+/// Refuses every redirect on the task it is set on: the task then completes
+/// with the 3xx answer itself, which the caller treats as a failure.
+final class RavensightRedirectRefusal: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    static let shared = RavensightRedirectRefusal()
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
     }
 }
