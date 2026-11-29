@@ -44,28 +44,51 @@ enum RavensightErrorText {
     /// JWT-shaped strings and gt_ keys become [token]; emails become
     /// [email]; home directories become ~; IPv4, and IPv6 with a digit in
     /// it, become [ip]; a run of 32 or more [A-Za-z0-9+/=_-] characters
-    /// becomes [token] unless it is a name (no digit, no '/', made of word
-    /// parts under 32 characters, followed by '(' or ' (' or right after '.'
-    /// or '::') or a path (a '/', every piece under 32 and made of words,
-    /// starting with '/' or followed by a real extension). Contract version
-    /// 7; see scrubLongRuns. The binding cases are
+    /// becomes [token] unless it is a name or a path (see scrubLongRuns);
+    /// an IPv6 short form ending in an IPv4 address becomes [ip]; then the
+    /// last URL passes. Contract version 8; the binding cases are
     /// docs/errors/scrub-vectors.json, copied into the tests.
-    private static let rules: [(NSRegularExpression, String)] = [
-        (regex("\\b([a-z][a-z0-9+.-]*://)(?:[^\\s/?#'\"<>]*@)?([^\\s?#'\"<>]*)(?:[?#][^\\s'\"<>]*)?", .caseInsensitive), "$1$2"),
-        (regex("\\bBearer\\s+[A-Za-z0-9\\-._~+/]+=*", .caseInsensitive), "[token]"),
-        (regex("\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*"), "[token]"),
-        (regex("\\bgt_[A-Za-z0-9_]+"), "[token]"),
-        (regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"), "[email]"),
+    //
+    // ICU's \b, \d and \s are Unicode and differ from the server's, so every
+    // boundary is an explicit ASCII lookaround, every digit [0-9] and every
+    // whitespace the JS set spelled out. Every pattern that starts with a
+    // repeated class has a lookbehind for that class, so a match is tried
+    // only where a run starts: linear time.
+    private static let asciiBefore = #"(?<![A-Za-z0-9_])"#
+    private static let asciiAfter = #"(?![A-Za-z0-9_])"#
+    /// The JS whitespace set, for use inside a class.
+    private static let ws = #"\t\n\u000B\f\r    -     　﻿"#
+    /// A word character of the last URL passes: ASCII letters and digits,
+    /// _ + . -, and every code point outside ASCII that is not whitespace.
+    private static let schemeWord = #"A-Za-z0-9_+.\-\u0080-\u009F¡-ᙿᚁ-῿​-‧‪-‮‰-⁞⁠-⿿、-﻾＀-\x{10FFFF}"#
+    /// Version 7's URL rule, unchanged.
+    private static let url = regex(#"(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*://)(?:[^"# + ws + #"/?#'"<>]*@)?([^"# + ws + #"?#'"<>]*)(?:[?#][^"# + ws + #"'"<>]*)?"#)
+    private static let bearer = regex(asciiBefore + #"Bearer["# + ws + #"]+[A-Za-z0-9\-._~+/]+=*"#, .caseInsensitive)
+    private static let rulesAfterJwt: [(NSRegularExpression, String)] = [
+        (regex(asciiBefore + #"gt_[A-Za-z0-9_]+"#), "[token]"),
+        (regex(#"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#), "[email]"),
         // A home folder is the whole segment up to the next slash, quote, <,
         // >, ':' or end of line, spaces included (contract 5).
-        (regex("[A-Za-z]:[\\\\/](?:Users|Documents and Settings)[\\\\/][^/\\\\'\"<>:\\r\\n]*", .caseInsensitive), "~"),
-        (regex("/(?:Users|home)/[^/\\\\'\"<>:\\r\\n]*"), "~"),
-        (regex("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b"), "[ip]"),
-        (regex("\\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\\b", .caseInsensitive), "[ip]"),
+        (regex(#"[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/][^/\\'"<>:\r\n]*"#, .caseInsensitive), "~"),
+        (regex(#"/(?:Users|home)/[^/\\'"<>:\r\n]*"#), "~"),
+        (regex(asciiBefore + #"(?:[0-9]{1,3}\.){3}[0-9]{1,3}"# + asciiAfter), "[ip]"),
+        (regex(asciiBefore + #"(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}"# + asciiAfter, .caseInsensitive), "[ip]"),
     ]
     private static let ipv6Short = regex(
-        "(?:\\b[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}\\b)?", .caseInsensitive)
-    private static let longRun = regex("[A-Za-z0-9+/=_-]{32,}")
+        "(?:" + asciiBefore + #"[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}"# + asciiAfter + ")?",
+        .caseInsensitive)
+    /// A short form that ends in an IPv4 address (::ffff:1.2.3.4, already
+    /// ::ffff:[ip] here): hex digits and colons holding "::" right before
+    /// ":[ip]". After the long runs, so it never starts inside one.
+    private static let ipv6Mapped = regex(#"(?<![0-9A-Fa-f:])[0-9A-Fa-f:]*:\[ip\]"#)
+    /// The last URL passes, after the long runs, so they only remove more
+    /// than version 7: the scheme is the whole word before "://" (maybe
+    /// empty) from a word boundary. Userinfo after every "://" first (the
+    /// path is not consumed, so a nested URL loses it too), then the query
+    /// and fragment, which run through ( and ).
+    private static let urlUserinfoLast = regex(#"(?<!["# + schemeWord + #"])(["# + schemeWord + #"]*://)[^"# + ws + #"/?#'"<>]*@"#)
+    private static let urlQueryLast = regex(#"(?<!["# + schemeWord + #"])(["# + schemeWord + #"]*://)([^"# + ws + #"?#'"<>]*)(?:[?#][^"# + ws + #"'"<>]*)?"#)
+    private static let longRun = regex("(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/=_-]{32,}")
     // Contract version 7, ported from the server's errorScrub.js rule 6.
     // Scrubbing wins on doubt. A word part is lowercase, CamelCase or an
     // acronym (1 to 6 capitals or digits), always under 32 characters; its
@@ -191,23 +214,74 @@ enum RavensightErrorText {
         scrubCalls += 1
         #endif
         guard !value.isEmpty else { return value }
-        var text = value
-        for (pattern, template) in rules {
-            let range = NSRange(text.startIndex..., in: text)
-            text = pattern.stringByReplacingMatches(in: text, range: range, withTemplate: template)
+        var text = substitute(url, in: value, "$1$2")
+        text = substitute(bearer, in: text, "[token]")
+        text = replaceJwts(text)
+        for (pattern, template) in rulesAfterJwt {
+            text = substitute(pattern, in: text, template)
         }
         text = replace(ipv6Short, in: text) { hasDigit($0) ? "[ip]" : $0 }
-        return scrubLongRuns(text)
+        text = scrubLongRuns(text)
+        text = replace(ipv6Mapped, in: text) { $0.contains("::") ? "[ip]" : $0 }
+        text = substitute(urlUserinfoLast, in: text, "$1")
+        return substitute(urlQueryLast, in: text, "$1$2")
+    }
+
+    private static func substitute(_ pattern: NSRegularExpression, in text: String, _ template: String) -> String {
+        return pattern.stringByReplacingMatches(
+            in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: template)
+    }
+
+    private static func isJwtUnit(_ unit: UInt16) -> Bool {
+        return (unit >= 48 && unit <= 57) || (unit >= 65 && unit <= 90) || (unit >= 97 && unit <= 122) || unit == 95 || unit == 45
+    }
+
+    /// Version 7's JWT rule, eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*
+    /// after an ASCII word boundary, in linear time (contract version 8):
+    /// when the first start in a [A-Za-z0-9_-] segment fails, every later
+    /// start in it fails the same way, so the rest of the segment is skipped.
+    /// Works on UTF-16 units and cuts only at ASCII positions.
+    static func replaceJwts(_ text: String) -> String {
+        let units = Array(text.utf16)
+        let count = units.count
+        func segmentEnd(_ start: Int) -> Int {
+            var at = start
+            while at < count && isJwtUnit(units[at]) { at += 1 }
+            return at
+        }
+        var output: [UInt16] = []
+        var copied = 0
+        var at = 0
+        var changed = false
+        while at + 3 <= count {
+            guard units[at] == 101, units[at + 1] == 121, units[at + 2] == 74 else { at += 1; continue }
+            if at > 0 && isJwtUnit(units[at - 1]) && units[at - 1] != 45 { at += 1; continue }
+            let first = segmentEnd(at + 3)
+            var end = -1
+            if first > at + 3 && first < count && units[first] == 46 {
+                let second = segmentEnd(first + 1)
+                if second > first + 1 && second < count && units[second] == 46 { end = segmentEnd(second + 1) }
+            }
+            if end < 0 { at = segmentEnd(at); continue }
+            output.append(contentsOf: units[copied..<at])
+            output.append(contentsOf: Array("[token]".utf16))
+            copied = end
+            at = end
+            changed = true
+        }
+        guard changed else { return text }
+        output.append(contentsOf: units[copied..<count])
+        return String(decoding: output, as: UTF16.self)
     }
 
     /// Cut to four times max, scrub, then cut to max. The first cut keeps
-    /// the scrub's cost bounded on a huge input (some rules are quadratic).
+    /// the scrub's cost bounded on a huge input.
     static func clean(_ value: String, _ max: Int) -> String {
         return RavensightTypedEvents.cut(scrub(RavensightTypedEvents.cut(value, max * 4)), max)
     }
 
     private static let templateRules: [(NSRegularExpression, String)] = [
-        (regex("[a-z][a-z0-9+.-]*://\\S+", .caseInsensitive), "<url>"),
+        (regex(#"(?<![a-zA-Z0-9+.-])[a-zA-Z][a-zA-Z0-9+.-]*://\S+"#), "<url>"),
         (regex("([\"'`])[^\"'`]{0,200}\\1"), "<str>"),
         (regex("\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b", .caseInsensitive), "<uuid>"),
         (regex("\\b(?:0x)?[0-9a-f]{8,}\\b", .caseInsensitive), "<hex>"),

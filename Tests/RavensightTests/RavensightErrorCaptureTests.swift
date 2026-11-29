@@ -11,18 +11,46 @@ final class RavensightErrorTextTests: XCTestCase {
             let `in`: String
             let out: String
         }
+        struct Timing: Decodable {
+            struct Case: Decodable {
+                let name: String
+                let prefix: String
+                let `repeat`: String
+                let suffix: String
+            }
+            let length: Int
+            let max_ms: Int
+            let cases: [Case]
+        }
         let version: Int
         let cases: [Case]
+        let timing: Timing
     }
 
     func testEveryScrubVectorMatchesExactly() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "scrub-vectors", withExtension: "json", subdirectory: "Fixtures"))
         let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
-        XCTAssertEqual(vectors.version, 7, "the contract version this SDK was built to")
-        XCTAssertGreaterThanOrEqual(vectors.cases.count, 70)
+        XCTAssertEqual(vectors.version, 8, "the contract version this SDK was built to")
+        XCTAssertGreaterThanOrEqual(vectors.cases.count, 110)
         for vector in vectors.cases {
             XCTAssertEqual(RavensightErrorText.scrub(vector.in), vector.out, vector.name)
             XCTAssertEqual(RavensightErrorText.scrub(vector.out), vector.out, "idempotent: \(vector.name)")
+        }
+    }
+
+    /// Contract version 8: every rule is linear, so each shared timing case
+    /// (a long hostile input through the raw scrub, no cut) finishes in time.
+    func testEveryScrubTimingCaseFinishesInTime() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "scrub-vectors", withExtension: "json", subdirectory: "Fixtures"))
+        let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
+        XCTAssertGreaterThanOrEqual(vectors.timing.cases.count, 45)
+        for timing in vectors.timing.cases {
+            let unit = timing.repeat.utf16.count
+            let input = timing.prefix + String(repeating: timing.repeat, count: (vectors.timing.length + unit - 1) / unit) + timing.suffix
+            let started = Date()
+            _ = RavensightErrorText.scrub(input)
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            XCTAssertLessThan(ms, vectors.timing.max_ms, "timing: \(timing.name)")
         }
     }
 
