@@ -61,22 +61,28 @@ enum RavensightErrorText {
     /// A word character of the last URL passes: ASCII letters and digits,
     /// _ + . -, and every code point outside ASCII that is not whitespace.
     private static let schemeWord = #"A-Za-z0-9_+.\-\u0080-\u009F¡-ᙿᚁ-῿​-‧‪-‮‰-⁞⁠-⿿、-﻾＀-\x{10FFFF}"#
-    /// Version 7's URL rule, unchanged.
+    /// Version 7's URL rule, unchanged (its case-insensitive scheme is spelled as both ASCII cases).
     private static let url = regex(#"(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*://)(?:[^"# + ws + #"/?#'"<>]*@)?([^"# + ws + #"?#'"<>]*)(?:[?#][^"# + ws + #"'"<>]*)?"#)
-    private static let bearer = regex(asciiBefore + #"Bearer["# + ws + #"]+[A-Za-z0-9\-._~+/]+=*"#, .caseInsensitive)
-    private static let rulesAfterJwt: [(NSRegularExpression, String)] = [
-        (regex(asciiBefore + #"gt_[A-Za-z0-9_]+"#), "[token]"),
-        (regex(#"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#), "[email]"),
+    // No pattern takes .caseInsensitive: ICU folds case the Unicode way
+    // (the long s and the Kelvin sign fold into ASCII letters), so both
+    // ASCII cases are spelled out (contract version 8).
+    private static let bearer = regex(asciiBefore + #"[Bb][Ee][Aa][Rr][Ee][Rr]["# + ws + #"]+[A-Za-z0-9\-._~+/]+=*"#)
+    private static let gtKey = regex(asciiBefore + #"gt_[A-Za-z0-9_]+"#)
+    private static let email = regex(#"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#)
+    /// An address glued to the end of the one before it (a@b.com_c@d.com)
+    /// starts inside a run, where the lookbehind hides it: after each match
+    /// another address may start right where it ended (contract version 8).
+    private static let emailAt = regex(#"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#)
+    private static let rulesAfterEmail: [(NSRegularExpression, String)] = [
         // A home folder is the whole segment up to the next slash, quote, <,
         // >, ':' or end of line, spaces included (contract 5).
-        (regex(#"[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/][^/\\'"<>:\r\n]*"#, .caseInsensitive), "~"),
+        (regex(#"[A-Za-z]:[\\/](?:[Uu][Ss][Ee][Rr][Ss]|[Dd][Oo][Cc][Uu][Mm][Ee][Nn][Tt][Ss] [Aa][Nn][Dd] [Ss][Ee][Tt][Tt][Ii][Nn][Gg][Ss])[\\/][^/\\'"<>:\r\n]*"#), "~"),
         (regex(#"/(?:Users|home)/[^/\\'"<>:\r\n]*"#), "~"),
         (regex(asciiBefore + #"(?:[0-9]{1,3}\.){3}[0-9]{1,3}"# + asciiAfter), "[ip]"),
-        (regex(asciiBefore + #"(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}"# + asciiAfter, .caseInsensitive), "[ip]"),
+        (regex(asciiBefore + #"(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}"# + asciiAfter), "[ip]"),
     ]
     private static let ipv6Short = regex(
-        "(?:" + asciiBefore + #"[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}"# + asciiAfter + ")?",
-        .caseInsensitive)
+        "(?:" + asciiBefore + #"[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6}"# + asciiAfter + ")?")
     /// A short form that ends in an IPv4 address (::ffff:1.2.3.4, already
     /// ::ffff:[ip] here): hex digits and colons holding "::" right before
     /// ":[ip]". After the long runs, so it never starts inside one.
@@ -217,7 +223,9 @@ enum RavensightErrorText {
         var text = substitute(url, in: value, "$1$2")
         text = substitute(bearer, in: text, "[token]")
         text = replaceJwts(text)
-        for (pattern, template) in rulesAfterJwt {
+        text = substitute(gtKey, in: text, "[token]")
+        text = replaceEmails(text)
+        for (pattern, template) in rulesAfterEmail {
             text = substitute(pattern, in: text, template)
         }
         text = replace(ipv6Short, in: text) { hasDigit($0) ? "[ip]" : $0 }
@@ -230,6 +238,32 @@ enum RavensightErrorText {
     private static func substitute(_ pattern: NSRegularExpression, in text: String, _ template: String) -> String {
         return pattern.stringByReplacingMatches(
             in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: template)
+    }
+
+    /// The email rule with the glued-address retry: a match, then another
+    /// match anchored exactly where it ended, again and again.
+    static func replaceEmails(_ text: String) -> String {
+        let ns = text as NSString
+        let length = ns.length
+        var output = ""
+        var copied = 0
+        var from = 0
+        var changed = false
+        while from <= length, let found = email.firstMatch(
+            in: text, options: [.withTransparentBounds], range: NSRange(location: from, length: length - from)) {
+            output += ns.substring(with: NSRange(location: copied, length: found.range.location - copied)) + "[email]"
+            var end = found.range.location + found.range.length
+            while end < length, let glued = emailAt.firstMatch(
+                in: text, options: [.anchored, .withTransparentBounds], range: NSRange(location: end, length: length - end)) {
+                output += "[email]"
+                end = glued.range.location + glued.range.length
+            }
+            copied = end
+            from = end
+            changed = true
+        }
+        guard changed else { return text }
+        return output + ns.substring(from: copied)
     }
 
     private static func isJwtUnit(_ unit: UInt16) -> Bool {

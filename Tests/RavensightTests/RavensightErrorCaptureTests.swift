@@ -31,7 +31,7 @@ final class RavensightErrorTextTests: XCTestCase {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "scrub-vectors", withExtension: "json", subdirectory: "Fixtures"))
         let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
         XCTAssertEqual(vectors.version, 8, "the contract version this SDK was built to")
-        XCTAssertGreaterThanOrEqual(vectors.cases.count, 110)
+        XCTAssertEqual(vectors.cases.count, 128)
         for vector in vectors.cases {
             XCTAssertEqual(RavensightErrorText.scrub(vector.in), vector.out, vector.name)
             XCTAssertEqual(RavensightErrorText.scrub(vector.out), vector.out, "idempotent: \(vector.name)")
@@ -43,7 +43,7 @@ final class RavensightErrorTextTests: XCTestCase {
     func testEveryScrubTimingCaseFinishesInTime() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "scrub-vectors", withExtension: "json", subdirectory: "Fixtures"))
         let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
-        XCTAssertGreaterThanOrEqual(vectors.timing.cases.count, 45)
+        XCTAssertEqual(vectors.timing.cases.count, 50)
         for timing in vectors.timing.cases {
             let unit = timing.repeat.utf16.count
             let input = timing.prefix + String(repeating: timing.repeat, count: (vectors.timing.length + unit - 1) / unit) + timing.suffix
