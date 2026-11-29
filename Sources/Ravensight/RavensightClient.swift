@@ -23,7 +23,7 @@ import UIKit
 /// on the main thread. That is why it is marked @unchecked.
 public final class RavensightClient: @unchecked Sendable {
     /// This SDK's version.
-    public static let sdkVersion = "0.7.0"
+    public static let sdkVersion = "0.7.1"
     /// The default host. "/api/v1" is appended for you.
     public static let defaultApiUrl = RavensightCore.defaultApiUrl
     /// Server hard limit on POST /track/batch.
@@ -1405,7 +1405,7 @@ public final class RavensightClient: @unchecked Sendable {
     /// Adds a line to the trail sent with the next captured error (only
     /// when the game's trail switch is on; kept in memory, never sent on
     /// its own). An .error line is also captured as an error event with
-    /// rs_source "log" and severity "warning". The SDK cannot read your
+    /// rs_source "log" and severity "error". The SDK cannot read your
     /// app's other logs, so this and your track calls are the whole trail.
     public func log(_ message: String, level: RavensightLogLevel) {
         if isInert { return }
@@ -1415,7 +1415,7 @@ public final class RavensightClient: @unchecked Sendable {
         workQueue.async {
             self.addTrailLine(level.rawValue, message)
             if level == .error,
-               self.capture(RavensightCapture(source: "log", severity: "warning", message: message)) {
+               self.capture(RavensightCapture(source: "log", severity: "error", message: message)) {
                 self.stateChanged()
             }
         }
@@ -1530,12 +1530,12 @@ public final class RavensightClient: @unchecked Sendable {
     func capture(_ capture: RavensightCapture) -> Bool {
         guard errorHooked, core.isActive else { return false }
         if !core.errorCaptureAnswered {
-            // A full hold makes room for a crash by dropping the oldest
-            // warning (a log line), so warnings never push a crash out.
+            // A full hold makes room for a crash by dropping the oldest log
+            // line, so log lines never push a crash out.
             if bootErrors.count >= RavensightClient.maxBootErrors {
                 errorsCapped += 1
-                guard capture.severity != "warning",
-                      let at = bootErrors.firstIndex(where: { $0.severity == "warning" }) else { return false }
+                guard capture.source != "log",
+                      let at = bootErrors.firstIndex(where: { $0.source == "log" }) else { return false }
                 bootErrors.remove(at: at)
             }
             bootErrors.append(capture)

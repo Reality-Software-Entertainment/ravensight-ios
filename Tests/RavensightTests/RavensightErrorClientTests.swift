@@ -200,6 +200,45 @@ final class RavensightErrorClientTests: XCTestCase {
         XCTAssertEqual(sent, ["boot A", "boot B", "boot C", "boot D", "boot E"])
     }
 
+    func testAFullBootHoldOfLogLinesDropsTheOldestForACrash() {
+        let transport = transport()
+        transport.holdSuffix = "/settings"
+        let client = makeClient(transport)
+        client.start()
+        settle(client)
+        for letter in ["A", "B", "C", "D", "E"] { client.log("log " + letter, level: .error) }
+        settle(client)
+        capture(client, crash("boom"))
+        settle(client)
+        transport.release(RavensightResponse(
+            status: 200, body: try? JSONSerialization.data(withJSONObject: ["trackingEnabled": true])))
+        settle(client)
+        flush(client)
+        let sent = errors(transport).compactMap { $0["rs_message"] as? String }
+        XCTAssertEqual(sent.count, 5)
+        XCTAssertTrue(sent.contains("boom"), "the crash is sent")
+        XCTAssertFalse(sent.contains("log A"), "the oldest log line made room")
+        XCTAssertEqual(Set(sent), ["boom", "log B", "log C", "log D", "log E"])
+    }
+
+    func testAFullBootHoldOfCrashesDropsALogLine() {
+        let transport = transport()
+        transport.holdSuffix = "/settings"
+        let client = makeClient(transport)
+        client.start()
+        settle(client)
+        for letter in ["A", "B", "C", "D", "E"] { capture(client, crash("crash " + letter)) }
+        settle(client)
+        client.log("late log", level: .error)
+        settle(client)
+        transport.release(RavensightResponse(
+            status: 200, body: try? JSONSerialization.data(withJSONObject: ["trackingEnabled": true])))
+        settle(client)
+        flush(client)
+        let sent = errors(transport).compactMap { $0["rs_message"] as? String }
+        XCTAssertEqual(sent, ["crash A", "crash B", "crash C", "crash D", "crash E"], "no crash is dropped for a log line")
+    }
+
     func testBootErrorsAreDiscardedWhenTheAnswerSaysOff() {
         let transport = transport(errorCapture: ["enabled": false])
         transport.holdSuffix = "/settings"
@@ -319,7 +358,7 @@ final class RavensightErrorClientTests: XCTestCase {
         XCTAssertEqual(trail, "+0 track level_started\n+2000 info loading boss from ~/game")
     }
 
-    func testTheLogCallCapturesAnErrorLineAsAWarning() {
+    func testTheLogCallCapturesAnErrorLineAsAnError() {
         let transport = transport()
         let client = makeClient(transport)
         client.start()
@@ -331,7 +370,8 @@ final class RavensightErrorClientTests: XCTestCase {
         let sent = errors(transport)
         XCTAssertEqual(sent.count, 1)
         XCTAssertEqual(sent.first?["rs_source"] as? String, "log")
-        XCTAssertEqual(sent.first?["rs_severity"] as? String, "warning")
+        // Contract version 7 (D10): a log line at error level is an error, as in Godot.
+        XCTAssertEqual(sent.first?["rs_severity"] as? String, "error")
         XCTAssertEqual(sent.first?["rs_message"] as? String, "save failed for [email]")
     }
 

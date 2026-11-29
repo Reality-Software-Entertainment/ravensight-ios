@@ -125,7 +125,7 @@ public enum Ravensight {
 
     /// Adds a line to the trail sent with the next captured error, when the
     /// game's trail switch is on. An .error line is also captured as an
-    /// error event (rs_source "log", severity "warning"). A no-op before
+    /// error event (rs_source "log", severity "error"). A no-op before
     /// start() and while inert.
     public static func log(_ message: String, level: RavensightLogLevel = .info) {
         shared?.log(message, level: level)

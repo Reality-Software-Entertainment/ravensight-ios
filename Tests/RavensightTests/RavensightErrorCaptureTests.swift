@@ -11,17 +11,36 @@ final class RavensightErrorTextTests: XCTestCase {
             let `in`: String
             let out: String
         }
+        let version: Int
         let cases: [Case]
     }
 
     func testEveryScrubVectorMatchesExactly() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "scrub-vectors", withExtension: "json", subdirectory: "Fixtures"))
         let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
-        XCTAssertGreaterThanOrEqual(vectors.cases.count, 20)
+        XCTAssertEqual(vectors.version, 7, "the contract version this SDK was built to")
+        XCTAssertGreaterThanOrEqual(vectors.cases.count, 70)
         for vector in vectors.cases {
             XCTAssertEqual(RavensightErrorText.scrub(vector.in), vector.out, vector.name)
             XCTAssertEqual(RavensightErrorText.scrub(vector.out), vector.out, "idempotent: \(vector.name)")
         }
+    }
+
+    func testTheContextAroundARunIsReadInUTF16LikeTheServer() {
+        // A combining mark right after "(" fails closed: not a call, as on
+        // the server. A plain "(" is still a call.
+        XCTAssertEqual(
+            RavensightErrorText.scrub("at Inventory_Slot_Long_Handler_ForTheMenu(\u{0301}x)"),
+            "at [token](\u{0301}x)")
+        XCTAssertEqual(
+            RavensightErrorText.scrub("at Inventory_Slot_Long_Handler_ForTheMenu (\u{0301}x)"),
+            "at [token] (\u{0301}x)")
+        let plain = "at Inventory_Slot_Long_Handler_ForTheMenu(x)"
+        XCTAssertEqual(RavensightErrorText.scrub(plain), plain)
+        // A mark after the "." before the run: not a member place on the server.
+        XCTAssertEqual(
+            RavensightErrorText.scrub("at .\u{0301}Inventory_Slot_Long_Handler_ForTheMenu end"),
+            "at .\u{0301}[token] end")
     }
 
     func testALongPathWithADigitSurvivesInAStack() {
@@ -95,7 +114,7 @@ final class RavensightErrorTextTests: XCTestCase {
         XCTAssertEqual(trail.lines.count, 20)
         XCTAssertEqual(trail.lines.first, "+5 track event_5")
         XCTAssertEqual(trail.lines.last, "+24 track event_24")
-        trail.add(level: "info", text: "mail jane@example.com\n" + String(repeating: "x", count: 300), elapsedMs: 30)
+        trail.add(level: "info", text: "mail jane@example.com\n" + String(repeating: "x ", count: 150), elapsedMs: 30)
         XCTAssertTrue(trail.lines.last!.hasPrefix("+30 info mail [email] x"))
         XCTAssertEqual(trail.lines.last!.count, 120)
         XCTAssertLessThanOrEqual(trail.text.count, 1500)
@@ -106,8 +125,8 @@ final class RavensightErrorTextTests: XCTestCase {
     func testTheEventShapeIsTopLevelScrubbedAndCut() {
         let capture = RavensightCapture(
             source: "crash", severity: "critical",
-            message: "boom at /Users/jacob/x " + String(repeating: "m", count: 300),
-            stack: String(repeating: "s", count: 3000), type: "NSRangeException")
+            message: "boom at /Users/jacob/x " + String(repeating: "m ", count: 150),
+            stack: String(repeating: "s ", count: 1500), type: "NSRangeException")
         let built = RavensightErrorText.eventData(capture, trail: "+1 track a")
         XCTAssertEqual(built.data["rs_kind"] as? String, "error")
         XCTAssertEqual(built.data["rs_severity"] as? String, "critical")
