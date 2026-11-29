@@ -69,9 +69,10 @@ enum RavensightErrorText {
     private static let bearer = regex(asciiBefore + #"[Bb][Ee][Aa][Rr][Ee][Rr]["# + ws + #"]+[A-Za-z0-9\-._~+/]+=*"#)
     private static let gtKey = regex(asciiBefore + #"gt_[A-Za-z0-9_]+"#)
     private static let email = regex(#"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#)
-    /// An address glued to the end of the one before it (a@b.com_c@d.com)
-    /// starts inside a run, where the lookbehind hides it: after each match
-    /// another address may start right where it ended (contract version 8).
+    /// Contract version 8: an address glued to the end of the one before it
+    /// (a@b.com_c@d.com) starts inside a run, where the lookbehind hides it.
+    /// The email rule is version 7's; a pass after the long runs turns every
+    /// address that starts right after an "[email]" into "[email]" too.
     private static let emailAt = regex(#"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#)
     private static let rulesAfterEmail: [(NSRegularExpression, String)] = [
         // A home folder is the whole segment up to the next slash, quote, <,
@@ -224,12 +225,13 @@ enum RavensightErrorText {
         text = substitute(bearer, in: text, "[token]")
         text = replaceJwts(text)
         text = substitute(gtKey, in: text, "[token]")
-        text = replaceEmails(text)
+        text = substitute(email, in: text, "[email]")
         for (pattern, template) in rulesAfterEmail {
             text = substitute(pattern, in: text, template)
         }
         text = replace(ipv6Short, in: text) { hasDigit($0) ? "[ip]" : $0 }
         text = scrubLongRuns(text)
+        text = replaceGluedEmails(text)
         text = replace(ipv6Mapped, in: text) { $0.contains("::") ? "[ip]" : $0 }
         text = substitute(urlUserinfoLast, in: text, "$1")
         return substitute(urlQueryLast, in: text, "$1$2")
@@ -240,27 +242,33 @@ enum RavensightErrorText {
             in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: template)
     }
 
-    /// The email rule with the glued-address retry: a match, then another
-    /// match anchored exactly where it ended, again and again.
-    static func replaceEmails(_ text: String) -> String {
+    /// The glued-email pass: at the end of each "[email]", an address
+    /// anchored exactly there becomes "[email]", again and again. It starts
+    /// only at an "[email]", so it is linear.
+    static func replaceGluedEmails(_ text: String) -> String {
         let ns = text as NSString
         let length = ns.length
+        let placeholder = "[email]"
         var output = ""
         var copied = 0
-        var from = 0
         var changed = false
-        while from <= length, let found = email.firstMatch(
-            in: text, options: [.withTransparentBounds], range: NSRange(location: from, length: length - from)) {
-            output += ns.substring(with: NSRange(location: copied, length: found.range.location - copied)) + "[email]"
-            var end = found.range.location + found.range.length
-            while end < length, let glued = emailAt.firstMatch(
+        var search = ns.range(of: placeholder)
+        while search.location != NSNotFound {
+            var end = search.location + search.length
+            var glued = 0
+            while end < length, let next = emailAt.firstMatch(
                 in: text, options: [.anchored, .withTransparentBounds], range: NSRange(location: end, length: length - end)) {
-                output += "[email]"
-                end = glued.range.location + glued.range.length
+                glued += 1
+                end = next.range.location + next.range.length
             }
-            copied = end
-            from = end
-            changed = true
+            if glued > 0 {
+                output += ns.substring(with: NSRange(location: copied, length: search.location - copied))
+                output += String(repeating: placeholder, count: glued + 1)
+                copied = end
+                changed = true
+            }
+            search = end >= length ? NSRange(location: NSNotFound, length: 0)
+                : ns.range(of: placeholder, options: [], range: NSRange(location: end, length: length - end))
         }
         guard changed else { return text }
         return output + ns.substring(from: copied)

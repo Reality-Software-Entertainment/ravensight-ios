@@ -23,7 +23,7 @@ Error capture scrub contract version 8.
   `[ip]`).
 * Every scrub rule now runs in time linear in its input, so a long hostile
   log line can no longer stall the thread that logged it. The shared scrub
-  vectors are version 8 (128 cases and 50 timing cases).
+  vectors are version 8 (132 cases and 51 timing cases).
 
 ## [0.7.1] - 2026-11-28
 
