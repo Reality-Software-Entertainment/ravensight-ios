@@ -68,7 +68,7 @@ Or add it to your `Package.swift` yourself:
 dependencies: [
     .package(
         url: "https://github.com/Reality-Software-Entertainment/ravensight-ios.git",
-        from: "0.7.1"
+        from: "0.7.2"
     ),
 ],
 targets: [
@@ -510,9 +510,10 @@ bearer tokens, JWTs, `gt_` keys and long token-like runs of 32 or more
 characters become `[token]`. Only two kinds of long run are kept: a code
 name with no digit, followed by `(` or right after `.` or `::`, and a file
 path that starts with `/` or ends in a real extension. In both, every
-part between `_`, `-` or `/` is under 32 characters. IP addresses become `[ip]`, home
+part between `_`, `-` or `/` is under 32 characters. IP addresses become `[ip]`
+(IPv6 short forms too: `::1`, `fe80::1`, `::ffff:1.2.3.4`), home
 folders (the whole name, spaces included) become `~`, and a URL loses its query, fragment and any user and
-password. Messages are cut to 200 characters and stacks to 2,000. The
+password, even when it is joined to the word before it. Messages are cut to 200 characters and stacks to 2,000. The
 SDK's own requests and log lines are never captured. A long name outside a
 call or member place is scrubbed even with no digit, and Swift symbol names
 of 32 or more characters (with a digit, or one part that long) read as
