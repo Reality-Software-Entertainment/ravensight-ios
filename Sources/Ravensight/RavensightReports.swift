@@ -309,8 +309,9 @@ extension RavensightClient {
     /// opened within 10 seconds. Server codes pass through ("report_limit",
     /// "event_limit", "attachments_unavailable", "feature_disabled",
     /// "submission_conflict", "upload_limit", "upload_closed"), plus
-    /// "upload_failed" when the upload itself failed or its address was
-    /// refused (before anything is sent), "report_canceled",
+    /// "invalid_upload" when the upload address was refused (before
+    /// anything is sent), "upload_failed" when the upload itself failed
+    /// (any answer outside 2xx, a redirect included), "report_canceled",
     /// and "report_processing" when the screenshot was still being checked
     /// after the status checks ran out (submit again later to check).
     /// The completion is delivered on the main queue.
@@ -514,7 +515,7 @@ extension RavensightClient {
             // Checked before any connection is opened: a refused address
             // sends nothing. The message never repeats the signed address.
             guard RavensightClient.uploadAddressAllowed(url) else {
-                finish(.failure(RavensightError(code: "upload_failed", status: 0, message: "the upload address is not a Ravensight file host")))
+                finish(.failure(RavensightError(code: "invalid_upload", status: 0, message: "the upload address is not a Ravensight file host")))
                 return
             }
             if self.refusedWhileStopped(finish, token: token) { return }

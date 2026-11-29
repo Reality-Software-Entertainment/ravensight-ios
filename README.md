@@ -843,9 +843,11 @@ kill switch ends them sooner, with `disabled`.
 
 Screenshot uploads only go to Ravensight's own file host (or today's
 storage host until the switch). Any other upload address is refused before
-anything is sent, and the report fails with `upload_failed`. The upload
+anything is sent, and the report fails with `invalid_upload`. The upload
 never follows a redirect: a redirect answer is a failed upload
 (`upload_failed`).
+
+Custom transports: a transport you supply must not follow redirects. Return a 3xx answer as it is, and the upload fails. Send a screenshot upload only to the address the SDK passes in, which the SDK has already checked against Ravensight's own file host; never rewrite or replace that address.
 
 Limits, checked on the device before any request (the server checks them
 again): a message of 1 to 500 characters; a category from
@@ -883,8 +885,9 @@ switched off by the server), with no request. Local: `empty_message`,
 `image_too_large`. `no_session` when no session opened within 10 seconds.
 From the server: `report_limit`, `event_limit`, `attachments_unavailable`
 (send text instead), `feature_disabled`, `submission_conflict`,
-`upload_limit`, `upload_closed`. `upload_failed` when the upload to storage
-failed, `report_canceled`, and `report_processing` when the image was
+`upload_limit`, `upload_closed`. `invalid_upload` when the upload address
+was refused before sending, `upload_failed` when the upload to storage
+failed (any answer outside 2xx, a redirect included), `report_canceled`, and `report_processing` when the image was
 still being checked after the last status check (submit the same value
 again later to see the result). A `403 tracking_disabled` or
 `playtest_job_closed` stops the SDK like any other endpoint.

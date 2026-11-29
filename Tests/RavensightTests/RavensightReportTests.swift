@@ -317,7 +317,7 @@ final class RavensightReportTests: XCTestCase {
             let client = makeClient(transport: transport)
             client.start()
             let result = submit(client, RavensightReport(message: "x", screenshotData: tinyPNG))
-            XCTAssertEqual(code(result), "upload_failed", address)
+            XCTAssertEqual(code(result), "invalid_upload", address)
             if case .failure(let error) = result {
                 XCTAssertEqual(error.status, 0, address)
                 XCTAssertFalse(error.message.contains(address), "the signed address is never echoed")

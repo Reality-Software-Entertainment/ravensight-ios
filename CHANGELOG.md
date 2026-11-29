@@ -6,8 +6,12 @@
 
 - Screenshot uploads only go to Ravensight's own file host (or today's
   storage host until the switch), and are refused before sending
-  otherwise, with `upload_failed`. Uploads never follow a redirect; a
-  redirect answer is a failed upload.
+  otherwise, with the new error code `invalid_upload` (before, a non
+  https address failed with `upload_failed`). Uploads never follow a
+  redirect; a redirect answer is a failed upload (`upload_failed`).
+- A transport you supply must not follow redirects, and must send a
+  screenshot upload only to the address the SDK passes in. See "Custom
+  transports" in the README.
 
 ## [0.7.1] - 2026-11-28
 
