@@ -42,8 +42,8 @@ enum RavensightErrorText {
     /// The server's rules (src/services/errorScrub.js), in its order: a URL
     /// loses its query, fragment and any user:password@; bearer tokens,
     /// JWT-shaped strings and gt_ keys become [token]; emails become
-    /// [email]; home directories become ~; IPv4, and IPv6 with a digit in
-    /// it, become [ip]; a run of 32 or more [A-Za-z0-9+/=_-] characters
+    /// [email]; home directories become ~; IPv4, full IPv6, and short IPv6
+    /// with a digit in it, become [ip]; a run of 32 or more [A-Za-z0-9+/=_-] characters
     /// becomes [token] unless it is a name or a path (see scrubLongRuns);
     /// an IPv6 short form ending in an IPv4 address becomes [ip]; then the
     /// last URL passes. Contract version 8; the binding cases are
