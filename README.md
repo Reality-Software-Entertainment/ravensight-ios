@@ -809,8 +809,10 @@ Ravensight.submitReport(report) { result in
     case .success(let receipt):
         print("report \(receipt.reportId ?? receipt.id) saved")
     case .failure(let error)
-        where ["upload_failed", "report_processing"].contains(error.code) || error.status == 0:
+        where error.code != "invalid_upload"
+            && (["upload_failed", "report_processing"].contains(error.code) || error.status == 0):
         // Retry later, but only under the session it was submitted in.
+        // Not invalid_upload: a retry gets the same refused address.
         pendingReport = (report, sessionAtSubmit)
     case .failure(let error):
         print("report refused: \(error.code)")
