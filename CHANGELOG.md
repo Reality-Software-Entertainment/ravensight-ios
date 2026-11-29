@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.8.0] - 2026-11-29
+
+Sampled positions for Level heatmaps. Needs a Ravensight server that
+answers `positionSampling` on the settings and session answers; against an
+older server nothing is sampled.
+
+### Added
+
+- `samplePositions(_:)` and `stopSamplingPositions()`, on `Ravensight` and
+  on `RavensightClient`, plus `isSamplingPositions`. The getter returns a
+  `RavensightPosition` (`x`, `y` in the game's units and `level`) or nil
+  when there is nothing to sample, and runs on the main thread. The SDK
+  samples at the interval the game's settings give
+  (`positionSampling.intervalSeconds`: 2, 5, 10, 30 or 60 seconds; absent,
+  0, 1 or anything else is off) and sends each sample as one `rs_position`
+  event with `rs_kind` `position`, `rs_x`, `rs_y` and `level`, through the
+  normal queue. A new interval restarts the timer and 0 stops it.
+- At most 3,600 samples a session, counted again for a new session. Nothing
+  without consent, without a key, while tracking is off or stopped, or while
+  the app is in the background (iOS) or not focused (macOS). A getter that
+  throws, or returns a coordinate that is not finite or an empty level,
+  sends nothing and warns once.
+- `position` is a known `rs_kind`.
+
 ## [0.7.1] - 2026-11-28
 
 Error capture scrub contract version 7 and the log severity of contract

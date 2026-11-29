@@ -136,6 +136,27 @@ public enum Ravensight {
         return shared?.isCapturingErrors ?? false
     }
 
+    /// Samples where the player is for Level heatmaps, at the interval the
+    /// game's settings give (off until the studio turns it on). getPosition
+    /// runs on the main thread and returns nil when there is nothing to
+    /// sample. Returns false before start() and while inert. See
+    /// RavensightClient.samplePositions.
+    @discardableResult
+    public static func samplePositions(_ getPosition: @escaping () throws -> RavensightPosition?) -> Bool {
+        guard let client = shared else { return false }
+        return client.samplePositions(getPosition)
+    }
+
+    /// Stops sampling positions. A no-op before start().
+    public static func stopSamplingPositions() {
+        shared?.stopSamplingPositions()
+    }
+
+    /// True while position samples are being taken. False before start().
+    public static var isSamplingPositions: Bool {
+        return shared?.isSamplingPositions ?? false
+    }
+
     /// Sends queued events now, bypassing the backoff window once.
     public static func flush(completion: (() -> Void)? = nil) {
         guard let client = shared else {
