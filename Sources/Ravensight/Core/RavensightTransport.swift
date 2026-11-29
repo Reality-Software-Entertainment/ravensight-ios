@@ -9,12 +9,16 @@ public struct RavensightRequest: Equatable, Sendable {
     public var headers: [String: String]
     /// Serialized JSON body, or nil for a GET.
     public var body: Data?
+    /// False for the screenshot upload: a 3xx answer is returned as it is,
+    /// never followed.
+    public var followRedirects: Bool
 
-    public init(method: String, url: String, headers: [String: String] = [:], body: Data? = nil) {
+    public init(method: String, url: String, headers: [String: String] = [:], body: Data? = nil, followRedirects: Bool = true) {
         self.method = method
         self.url = url
         self.headers = headers
         self.body = body
+        self.followRedirects = followRedirects
     }
 }
 

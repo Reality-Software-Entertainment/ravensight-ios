@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Screenshot uploads only go to Ravensight's own file host (or today's
+  storage host until the switch), and are refused before sending
+  otherwise, with `upload_failed`. Uploads never follow a redirect; a
+  redirect answer is a failed upload.
+
 ## [0.7.1] - 2026-11-28
 
 Error capture scrub contract version 7 and the log severity of contract

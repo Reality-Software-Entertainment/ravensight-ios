@@ -841,6 +841,12 @@ The checks are bounded: at most 35 (about 70 seconds), then the report
 fails with `report_processing`. Only `stopAllTelemetry`, an opt-out or the
 kill switch ends them sooner, with `disabled`.
 
+Screenshot uploads only go to Ravensight's own file host (or today's
+storage host until the switch). Any other upload address is refused before
+anything is sent, and the report fails with `upload_failed`. The upload
+never follows a redirect: a redirect answer is a failed upload
+(`upload_failed`).
+
 Limits, checked on the device before any request (the server checks them
 again): a message of 1 to 500 characters; a category from
 `feedbackCategories` (default `other`); metadata keys that start with a

@@ -79,13 +79,16 @@ final class RavensightReportTests: XCTestCase {
     }
 
     private func reportRequests(_ transport: FakeTransport) -> [RavensightRequest] {
-        return transport.requests.filter { $0.url.contains("/reports") || $0.url.hasPrefix("https://storage.test") }
+        return transport.requests.filter { $0.url.contains("/reports") || $0.url.hasPrefix("https://files.ravensight.io/") }
     }
 
     /// Routes the report endpoints like the server: a text report completes
     /// on creation; a screenshot report goes pending, upload, finalize,
     /// processing, then complete on the first status check.
-    private func serveReports(_ transport: FakeTransport, storageStatus: Int = 204) {
+    private func serveReports(
+        _ transport: FakeTransport, storageStatus: Int = 204,
+        uploadURL: String = "https://files.ravensight.io/reports/"
+    ) {
         transport.override = { [unowned self] request in
             let url = request.url
             if url == "https://fake.test/api/v1/reports" {
@@ -96,11 +99,11 @@ final class RavensightReportTests: XCTestCase {
             }
             if url.hasSuffix("/reports/sub_1/upload") {
                 return RavensightResponse(status: 200, body: self.json([
-                    "url": "https://storage.test/bucket",
+                    "url": uploadURL,
                     "fields": ["key": "player-reports/staging/sub_1", "Content-Type": "application/octet-stream", "Policy": "p0"],
                 ]))
             }
-            if url.hasPrefix("https://storage.test") {
+            if url == uploadURL {
                 return RavensightResponse(status: storageStatus)
             }
             if url.hasSuffix("/reports/sub_1/finalize") {
@@ -167,7 +170,7 @@ final class RavensightReportTests: XCTestCase {
         XCTAssertEqual(requests.map { $0.method + " " + $0.url }, [
             "POST https://fake.test/api/v1/reports",
             "POST https://fake.test/api/v1/reports/sub_1/upload",
-            "POST https://storage.test/bucket",
+            "POST https://files.ravensight.io/reports/",
             "POST https://fake.test/api/v1/reports/sub_1/finalize",
             "GET https://fake.test/api/v1/reports/sub_1",
         ])
@@ -299,6 +302,49 @@ final class RavensightReportTests: XCTestCase {
         XCTAssertNil(client.statusReason, "a storage refusal is not a key refusal")
     }
 
+    func testARefusedUploadAddressSendsNothing() {
+        let refused = [
+            "https://storage.test/reports/",
+            "http://files.ravensight.io/reports/",
+            "https://files.ravensight.io@example.com/",
+            "https://files.ravensight.io:443/reports/",
+            "https://a.files.ravensight.io/",
+            "https://files.ravensight.io./reports/",
+        ]
+        for address in refused {
+            let transport = FakeTransport()
+            serveReports(transport, uploadURL: address)
+            let client = makeClient(transport: transport)
+            client.start()
+            let result = submit(client, RavensightReport(message: "x", screenshotData: tinyPNG))
+            XCTAssertEqual(code(result), "upload_failed", address)
+            if case .failure(let error) = result {
+                XCTAssertEqual(error.status, 0, address)
+                XCTAssertFalse(error.message.contains(address), "the signed address is never echoed")
+            }
+            XCTAssertEqual(transport.requests(suffix: "/reports/sub_1/upload").count, 1, address)
+            XCTAssertFalse(transport.requests.contains { $0.url == address }, "nothing is sent to \(address)")
+            XCTAssertFalse(transport.requests.contains { $0.url.hasSuffix("/finalize") }, address)
+        }
+    }
+
+    func testTheUploadRequestNeverFollowsARedirect() {
+        let transport = FakeTransport()
+        serveReports(transport, storageStatus: 302)
+        let client = makeClient(transport: transport)
+        client.start()
+        let result = submit(client, RavensightReport(message: "x", screenshotData: tinyPNG))
+        XCTAssertEqual(code(result), "upload_failed", "a 3xx is a failed upload")
+        if case .failure(let error) = result { XCTAssertEqual(error.status, 302) }
+        let upload = transport.requests.first { $0.url == "https://files.ravensight.io/reports/" }
+        XCTAssertEqual(upload?.followRedirects, false)
+        XCTAssertFalse(transport.requests.contains { $0.url.hasSuffix("/finalize") })
+        XCTAssertEqual(
+            transport.requests.filter { $0.url.hasSuffix("/reports") }.first?.followRedirects, true,
+            "only the upload refuses redirects"
+        )
+    }
+
     func testTrackingDisabledOnTheReportRouteIsTheKillSwitch() {
         let transport = FakeTransport()
         transport.override = { [unowned self] request in
@@ -331,7 +377,7 @@ final class RavensightReportTests: XCTestCase {
         let client = makeClient(transport: transport)
         let original = transport.override
         transport.override = { request in
-            if request.url.hasPrefix("https://storage.test") { client.resetDeviceId() }
+            if request.url.hasPrefix("https://files.ravensight.io/") { client.resetDeviceId() }
             return original?(request)
         }
         client.start()
