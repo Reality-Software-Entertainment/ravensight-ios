@@ -23,7 +23,7 @@ import UIKit
 /// on the main thread. That is why it is marked @unchecked.
 public final class RavensightClient: @unchecked Sendable {
     /// This SDK's version.
-    public static let sdkVersion = "0.7.2"
+    public static let sdkVersion = "0.8.0"
     /// The default host. "/api/v1" is appended for you.
     public static let defaultApiUrl = RavensightCore.defaultApiUrl
     /// Server hard limit on POST /track/batch.
@@ -115,8 +115,23 @@ public final class RavensightClient: @unchecked Sendable {
     private var frameSource: RavensightFrameSource?
     /// What the work queue last asked the main thread for.
     private var samplingWanted = false
-    private var warned: Set<String> = []
+    /// Keys of the warnings already printed this run (warnOnce).
+    private(set) var warned: Set<String> = []
     private var lastNotifiedReason: String?
+
+    // Sampled positions. Work queue only.
+    /// The game's getter, called on the main thread at each tick.
+    private var positionGetter: (() throws -> RavensightPosition?)?
+    private var positionTimer: DispatchSourceTimer?
+    /// The interval the running timer was scheduled with, 0 when none.
+    private(set) var positionTimerSeconds = 0
+    /// Samples sent in the session generation positionSampleGeneration.
+    var positionSampleCount = 0
+    private var positionSampleGeneration = -1
+    /// True while the app is in the background (iOS) or not focused (macOS).
+    private var appInBackground = false
+    /// Tests shorten the interval so the timer fires within a test.
+    var positionIntervalScale: Double = 1
 
     // Automatic error capture. Work queue only, except metricSubscriber
     // (main thread only).
@@ -216,6 +231,7 @@ public final class RavensightClient: @unchecked Sendable {
         var capturingErrors = false
         /// Capture installed and the game's trail switch on.
         var trailing = false
+        var samplingPositions = false
     }
 
     private struct Waiter {
@@ -407,6 +423,7 @@ public final class RavensightClient: @unchecked Sendable {
             DispatchQueue.main.async { source.invalidate() }
         }
         flushTimer?.cancel()
+        positionTimer?.cancel()
         retryWorkItem?.cancel()
     }
 
@@ -539,6 +556,10 @@ public final class RavensightClient: @unchecked Sendable {
     /// launch.
     func handleDidBecomeActive() {
         workQueue.async {
+            if self.appInBackground {
+                self.appInBackground = false
+                self.stateChanged()
+            }
             guard self.deferredStart else { return }
             self.deferredStart = false
             self.performStart()
@@ -560,6 +581,8 @@ public final class RavensightClient: @unchecked Sendable {
     /// on the work queue when the flush attempt has finished.
     func handleDidEnterBackground(completion: (() -> Void)? = nil) {
         workQueue.async {
+            self.appInBackground = true
+            self.stateChanged()
             if self.foreground {
                 self.backgroundedAtMs = self.now()
                 if self.configuration.trackPauseEvents && self.configuration.trackLifecycleEvents {
@@ -611,6 +634,10 @@ public final class RavensightClient: @unchecked Sendable {
     /// one with game_started.
     func handleWillEnterForeground() {
         workQueue.async {
+            if self.appInBackground {
+                self.appInBackground = false
+                self.stateChanged()
+            }
             // Before the first foreground (a deferred start) the marker is
             // left alone: performStart still has to report it.
             guard self.foreground else { return }
@@ -649,6 +676,8 @@ public final class RavensightClient: @unchecked Sendable {
     /// with trackPauseEvents.
     func handleFocusLost() {
         workQueue.async {
+            self.appInBackground = true
+            self.stateChanged()
             if self.configuration.trackPauseEvents && self.configuration.trackLifecycleEvents && self.foreground {
                 self.core.track(name: "game_paused", data: [:], nowMs: self.now())
                 self.stateChanged()
@@ -660,6 +689,10 @@ public final class RavensightClient: @unchecked Sendable {
     /// macOS: the app regained focus. game_resumed only with trackPauseEvents.
     func handleFocusGained() {
         workQueue.async {
+            if self.appInBackground {
+                self.appInBackground = false
+                self.stateChanged()
+            }
             if self.configuration.trackPauseEvents && self.configuration.trackLifecycleEvents && self.foreground {
                 self.core.track(name: "game_resumed", data: [:], nowMs: self.now())
                 self.stateChanged()
@@ -1421,6 +1454,128 @@ public final class RavensightClient: @unchecked Sendable {
         }
     }
 
+    // MARK: Sampled positions
+
+    /// Samples where the player is, for Level heatmaps, at the interval the
+    /// game's settings give (positionSampling.intervalSeconds on the settings
+    /// and session answers: 2, 5, 10, 30 or 60 seconds; absent or anything
+    /// else is off, so nothing is sent until the studio turns it on).
+    ///
+    /// getPosition is called on the main thread at each tick. It returns
+    /// where the player is, or nil when there is nothing to sample (a menu, a
+    /// cutscene, a loading screen). Each sample is one rs_position event with
+    /// rs_kind position, rs_x, rs_y and level, queued like track(), so
+    /// consent, the queue and batching apply. At most 3,600 samples a
+    /// session; none without consent, while tracking is off or stopped, or
+    /// while the app is in the background (iOS) or not focused (macOS). A
+    /// getter that throws, or returns a position with a coordinate that is not
+    /// finite or an empty level, sends nothing and warns once.
+    ///
+    /// Calling it again replaces the getter. Returns false while inert (no
+    /// key); the getter is kept otherwise, even before the studio turns
+    /// sampling on.
+    @discardableResult
+    public func samplePositions(_ getPosition: @escaping () throws -> RavensightPosition?) -> Bool {
+        if isInert { return false }
+        workQueue.async {
+            self.positionGetter = getPosition
+            self.stateChanged()
+        }
+        return true
+    }
+
+    /// Stops sampling positions. Safe to call at any time.
+    public func stopSamplingPositions() {
+        if isInert { return }
+        workQueue.async {
+            self.positionGetter = nil
+            self.stateChanged()
+        }
+    }
+
+    /// True while the sampling timer runs: a getter is set, the game's
+    /// settings give an interval, the client is active and the app is in the
+    /// foreground.
+    public var isSamplingPositions: Bool {
+        return readSnapshot().samplingPositions
+    }
+
+    /// Work queue. Starts, restarts or stops the sampling timer to match the
+    /// getter, the interval from the last answer and the client's state. A new
+    /// interval restarts it.
+    private func syncPositionTimer() {
+        let seconds = core.positionSampleSeconds
+        let want = positionGetter != nil && seconds > 0 && started && foreground
+            && !appInBackground && core.isActive
+        if let timer = positionTimer, !want || positionTimerSeconds != seconds {
+            timer.cancel()
+            positionTimer = nil
+            positionTimerSeconds = 0
+        }
+        guard want, positionTimer == nil else { return }
+        let interval = max(1, Double(seconds)) * positionIntervalScale
+        let timer = DispatchSource.makeTimerSource(queue: workQueue)
+        timer.schedule(deadline: .now() + interval, repeating: interval)
+        timer.setEventHandler { [weak self] in
+            self?.samplePositionTick()
+        }
+        timer.resume()
+        positionTimer = timer
+        positionTimerSeconds = seconds
+    }
+
+    /// Work queue. True when a sample may be taken now and the session's
+    /// cap has room. A new session starts a new count.
+    private func positionSampleAllowed() -> Bool {
+        guard positionGetter != nil, core.positionSampleSeconds > 0, started, foreground,
+              !appInBackground, core.isActive else { return false }
+        if positionSampleGeneration != core.sessionGeneration {
+            positionSampleGeneration = core.sessionGeneration
+            positionSampleCount = 0
+        }
+        return positionSampleCount < RavensightCore.maxPositionSamples
+    }
+
+    /// One tick, on the work queue: asks the game where the player is (on
+    /// the main thread) and queues one sample. Never throws.
+    func samplePositionTick() {
+        guard positionSampleAllowed(), let getter = positionGetter else { return }
+        DispatchQueue.main.async { [weak self] in
+            let position: RavensightPosition?
+            var threw = false
+            do {
+                position = try getter()
+            } catch {
+                position = nil
+                threw = true
+            }
+            guard let self = self else { return }
+            self.workQueue.async {
+                self.queuePositionSample(position, threw: threw)
+            }
+        }
+    }
+
+    /// Work queue: queues the getter's answer when it is a valid position
+    /// and sampling is still allowed.
+    private func queuePositionSample(_ position: RavensightPosition?, threw: Bool) {
+        if threw {
+            warnOnce("position_threw", "samplePositions: getPosition threw; no sample sent (further throws are not logged).")
+            return
+        }
+        guard let position = position else { return }
+        guard position.isValid else {
+            warnOnce("position_shape", "samplePositions: getPosition must return finite x and y and a level name, or nil; no sample sent (further bad positions are not logged).")
+            return
+        }
+        guard positionSampleAllowed() else { return }
+        if core.track(name: "rs_position", data: position.eventData, nowMs: now()) {
+            positionSampleCount += 1
+            stateChanged()
+            if core.pendingEvents.count >= RavensightCore.maxBatchSize { pump() }
+        }
+    }
+
     // MARK: Error capture (work queue)
 
     /// Installs or removes the crash sources to match the state, and sends
@@ -1879,6 +2034,7 @@ public final class RavensightClient: @unchecked Sendable {
         refreshConfigCache()
         updateSampling()
         persistQueueIfChanged()
+        syncPositionTimer()
         publishSnapshot()
         updateTimer()
         let reason = core.statusReason
@@ -1919,7 +2075,8 @@ public final class RavensightClient: @unchecked Sendable {
             deviceId: snapshot.deviceId,
             stats: stats,
             capturingErrors: errorHooked,
-            trailing: errorHooked && core.errorTrailEnabled
+            trailing: errorHooked && core.errorTrailEnabled,
+            samplingPositions: positionTimer != nil
         )
         snapshotLock.unlock()
     }
