@@ -219,6 +219,11 @@ struct RavensightCore {
     /// True once a settings or session answer has been read, so boot
     /// errors held before it can be sent or discarded.
     private(set) var errorCaptureAnswered = false
+    /// How often the game's settings ask for a position sample, in seconds
+    /// (positionSampling: { intervalSeconds } on the settings and session
+    /// answers). 0 is off: absent, 0, 1 or anything outside
+    /// positionSampleIntervals.
+    private(set) var positionSampleSeconds = 0
 
     /// The experiments the last config fetch assigned. Replacing them stops
     /// tagging any exposed experiment no longer listed.
@@ -481,6 +486,34 @@ struct RavensightCore {
             errorTrailEnabled = (answer["trail"] as? Bool) == true
         }
         errorCaptureAnswered = true
+    }
+
+    /// The sampling intervals, in seconds, a game's settings may give.
+    /// Anything else is off.
+    static let positionSampleIntervals: [Int] = [2, 5, 10, 30, 60]
+    /// The most position samples one session sends.
+    static let maxPositionSamples = 3600
+
+    /// Reads positionSampling: { intervalSeconds } from a settings or session
+    /// answer. Every answer decides: absent or any value outside
+    /// positionSampleIntervals (0, 1, a fraction, a string, a boolean) is off.
+    private mutating func readPositionSampling(_ object: [String: Any]?) {
+        positionSampleSeconds = RavensightCore.positionSampleSeconds(in: object)
+    }
+
+    static func positionSampleSeconds(in object: [String: Any]?) -> Int {
+        guard let answer = object?["positionSampling"] as? [String: Any],
+              let number = answer["intervalSeconds"] as? NSNumber,
+              !RavensightCore.isBoolean(number) else { return 0 }
+        let value = number.doubleValue
+        guard value.isFinite, value == value.rounded(), let seconds = Int(exactly: value),
+              positionSampleIntervals.contains(seconds) else { return 0 }
+        return seconds
+    }
+
+    /// True for an NSNumber JSONSerialization made from true or false.
+    static func isBoolean(_ number: NSNumber) -> Bool {
+        return CFGetTypeID(number) == CFBooleanGetTypeID()
     }
 
     /// The driver tells the core how many queued events a batch request in
@@ -754,6 +787,7 @@ struct RavensightCore {
                 return killSwitch()
             }
             readErrorCapture(object)
+            readPositionSampling(object)
             // Malformed bodies assume tracking is on, like every other SDK.
             trackingEnabled = true
             return []
@@ -780,6 +814,7 @@ struct RavensightCore {
             sessionToken = token
             sessionExpiresAtMs = RavensightCore.resolveExpiryMs(parsed, nowMs: nowMs)
             readErrorCapture(parsed)
+            readPositionSampling(parsed)
             identifySalt = RavensightIdentity.salt(in: parsed)
             // The origin, kept exactly as received: events tracked under this
             // session carry it, so a later launch sends them as this session's.

@@ -1,5 +1,63 @@
 # Changelog
 
+## [0.8.0] - 2026-11-29
+
+Sampled positions for Level heatmaps. Needs a Ravensight server that
+answers `positionSampling` on the settings and session answers; against an
+older server nothing is sampled.
+
+### Added
+
+- `samplePositions(_:)` and `stopSamplingPositions()`, on `Ravensight` and
+  on `RavensightClient`, plus `isSamplingPositions`. The getter returns a
+  `RavensightPosition` (`x`, `y` in the game's units and `level`) or nil
+  when there is nothing to sample, and runs on the main thread. The SDK
+  samples at the interval the game's settings give
+  (`positionSampling.intervalSeconds`: 2, 5, 10, 30 or 60 seconds; absent,
+  0, 1 or anything else is off) and sends each sample as one `rs_position`
+  event with `rs_kind` `position`, `rs_x`, `rs_y` and `level`, through the
+  normal queue. A new interval restarts the timer and 0 stops it.
+- At most 3,600 samples a session, counted again for a new session. Nothing
+  without consent, without a key, while tracking is off or stopped, or while
+  the app is in the background (iOS) or not focused (macOS). A getter that
+  throws, or returns a coordinate that is not finite or an empty level,
+  sends nothing and warns once.
+- `position` is a known `rs_kind`.
+
+Error capture scrub contract version 8.
+
+### Fixed
+
+* A web address joined to the word before it (`1.https://...`,
+  `-https://...`, `éhttps://...`) now loses its query and fragment, a query
+  or fragment with `(` or `)` in it is removed whole, and a web address
+  inside another address's path loses its own user name and password.
+* Bearer tokens, `gt_` keys, token-shaped strings and IP addresses next to
+  a letter outside ASCII (`égt_live_...`, `ſBearer ...`, an address
+  followed by the Kelvin sign) are now scrubbed, upper and lower case are
+  matched for plain ASCII letters only, and spaces
+  outside ASCII (a no-break space, an ideographic space) are read the way
+  the server reads them.
+* An email address glued to the end of another (`a@b.com_c@d.com`) is now
+  scrubbed too.
+* IPv6 short forms are scrubbed whole: `::1`, `fe80::1` and an address that
+  ends in an IPv4 address (`::ffff:1.2.3.4` and `::1.2.3.4` become one
+  `[ip]`).
+* Every scrub rule now runs in time linear in its input, so a long hostile
+  log line can no longer stall the thread that logged it. The shared scrub
+  vectors are version 8 (132 cases and 51 timing cases).
+
+### Changed
+
+- Screenshot uploads only go to Ravensight's own file host (or today's
+  storage host until the switch), and are refused before sending
+  otherwise, with the new error code `invalid_upload` (before, a non
+  https address failed with `upload_failed`). Uploads never follow a
+  redirect; a redirect answer is a failed upload (`upload_failed`).
+- A transport you supply must not follow redirects, and must send a
+  screenshot upload only to the address the SDK passes in. See "Custom
+  transports" in the README.
+
 ## [0.7.1] - 2026-11-28
 
 Error capture scrub contract version 7 and the log severity of contract

@@ -68,7 +68,7 @@ Or add it to your `Package.swift` yourself:
 dependencies: [
     .package(
         url: "https://github.com/Reality-Software-Entertainment/ravensight-ios.git",
-        from: "0.7.1"
+        from: "0.8.0"
     ),
 ],
 targets: [
@@ -130,6 +130,7 @@ Everything game code needs is static on `Ravensight`:
 | `Ravensight.trackResource(flow:, resource:, amount:, itemType:, itemId:)` | A typed resource flow, `source` or `sink`. |
 | `Ravensight.trackProgression(status:, p1:, p2:, p3:, score:)` | A typed progression step: `start`, `complete` or `fail`. |
 | `Ravensight.trackError(severity:, message:, stack:)` | A typed error. The message is cut to 200 characters and the stack to 2000. |
+| `Ravensight.samplePositions(_:)` / `stopSamplingPositions()` | Sends where the player is every few seconds for Level heatmaps, once the studio turns it on. See "Sampled positions". |
 | `Ravensight.flush(completion:)` | Sends queued events now. The completion fires on the main queue. |
 | `Ravensight.submitFeedback(message, category:, rating:, completion:)` | Posts player feedback text. Reports a `RavensightError` on failure. |
 | `Ravensight.submitReport(category:, message:, screenshot:, metadata:, completion:)` | Submits a Player Report, with a screenshot only if you pass one. See "Player Reports". |
@@ -420,7 +421,8 @@ privacy sample above, and "Forget me" is `resetDeviceId`.
 Ravensight reads deaths, level starts and level completions from event
 names (`player_died`, `level_start`, `level_complete`). When a name would be
 read wrongly, set `rs_kind` in the event data to `level_start`,
-`level_complete`, `death` or `none`, and it is read before the name. `none`
+`level_complete`, `death` or `none`, and it is read before the name
+(`position` is the SDK's own sampled positions, below). `none`
 opts an event out, so `checkout_started` is not counted as a level start. An
 unknown value falls through to the name match. Keys that start with `rs_`
 are reserved for Ravensight.
@@ -429,6 +431,37 @@ are reserved for Ravensight.
 Ravensight.track("boss_phase_begin", data: ["level": "castle", "rs_kind": "none"])
 Ravensight.track("run_over", data: ["level": "castle", "rs_kind": "death"])
 ```
+
+### Sampled positions
+
+`Ravensight.samplePositions(_:)` sends where the player is every few
+seconds, so Level heatmaps can show where players spend their time, not only
+where they die or quit. The closure returns a `RavensightPosition` with `x`
+and `y` in your game's own units and the level's name, or `nil` when there
+is nothing to sample (a menu, a cutscene, a loading screen). The SDK calls it
+on the main thread.
+
+```swift
+Ravensight.samplePositions {
+    guard !inMenu, let player = scene.player else { return nil }
+    return RavensightPosition(x: Double(player.position.x), y: Double(player.position.y), level: levelName)
+}
+```
+
+Sampling is off by default. Nothing is sent until the studio turns it on in
+the game's settings and picks how often (every 2, 5, 10, 30 or 60 seconds).
+The SDK reads the interval from the server when it starts and when it opens
+a session, so a change reaches builds already shipped, and turning it off
+stops the samples. `Ravensight.stopSamplingPositions()` stops it from the
+game's side.
+
+Each sample is one `rs_position` event with `rs_kind: "position"`, and it is
+one event on the event meter like any other. At 5 seconds an hour of play is
+720 events. The SDK sends at most 3,600 samples a session, nothing without
+consent or while tracking is off, and nothing while the app is in the
+background (iOS) or not focused (macOS). A closure that throws, or returns a
+coordinate that is not finite or an empty level, sends nothing and warns
+once; it never breaks the game.
 
 ## Typed events
 
@@ -510,9 +543,10 @@ bearer tokens, JWTs, `gt_` keys and long token-like runs of 32 or more
 characters become `[token]`. Only two kinds of long run are kept: a code
 name with no digit, followed by `(` or right after `.` or `::`, and a file
 path that starts with `/` or ends in a real extension. In both, every
-part between `_`, `-` or `/` is under 32 characters. IP addresses become `[ip]`, home
+part between `_`, `-` or `/` is under 32 characters. IP addresses become `[ip]`
+(IPv6 short forms too: `::1`, `fe80::1`, `::ffff:1.2.3.4`), home
 folders (the whole name, spaces included) become `~`, and a URL loses its query, fragment and any user and
-password. Messages are cut to 200 characters and stacks to 2,000. The
+password, even when it is joined to the word before it. Messages are cut to 200 characters and stacks to 2,000. The
 SDK's own requests and log lines are never captured. A long name outside a
 call or member place is scrubbed even with no digit, and Swift symbol names
 of 32 or more characters (with a digit, or one part that long) read as
@@ -809,8 +843,10 @@ Ravensight.submitReport(report) { result in
     case .success(let receipt):
         print("report \(receipt.reportId ?? receipt.id) saved")
     case .failure(let error)
-        where ["upload_failed", "report_processing"].contains(error.code) || error.status == 0:
+        where error.code != "invalid_upload"
+            && (["upload_failed", "report_processing"].contains(error.code) || error.status == 0):
         // Retry later, but only under the session it was submitted in.
+        // Not invalid_upload: a retry gets the same refused address.
         pendingReport = (report, sessionAtSubmit)
     case .failure(let error):
         print("report refused: \(error.code)")
@@ -840,6 +876,14 @@ header goes to storage), calls `POST /reports/:id/finalize`, and checks
 The checks are bounded: at most 35 (about 70 seconds), then the report
 fails with `report_processing`. Only `stopAllTelemetry`, an opt-out or the
 kill switch ends them sooner, with `disabled`.
+
+Screenshot uploads only go to Ravensight's own file host (or today's
+storage host until the switch). Any other upload address is refused before
+anything is sent, and the report fails with `invalid_upload`. The upload
+never follows a redirect: a redirect answer is a failed upload
+(`upload_failed`).
+
+Custom transports: a transport you supply must not follow redirects. Return a 3xx answer as it is, and the upload fails. Send a screenshot upload only to the address the SDK passes in, which the SDK has already checked against Ravensight's own file host; never rewrite or replace that address.
 
 Limits, checked on the device before any request (the server checks them
 again): a message of 1 to 500 characters; a category from
@@ -877,8 +921,9 @@ switched off by the server), with no request. Local: `empty_message`,
 `image_too_large`. `no_session` when no session opened within 10 seconds.
 From the server: `report_limit`, `event_limit`, `attachments_unavailable`
 (send text instead), `feature_disabled`, `submission_conflict`,
-`upload_limit`, `upload_closed`. `upload_failed` when the upload to storage
-failed, `report_canceled`, and `report_processing` when the image was
+`upload_limit`, `upload_closed`. `invalid_upload` when the upload address
+was refused before sending, `upload_failed` when the upload to storage
+failed (any answer outside 2xx, a redirect included), `report_canceled`, and `report_processing` when the image was
 still being checked after the last status check (submit the same value
 again later to see the result). A `403 tracking_disabled` or
 `playtest_job_closed` stops the SDK like any other endpoint.
@@ -936,6 +981,7 @@ found. Leave both unset in a build for real players.
 | Journeys | Not in this SDK. There is no journey API here; when your Ravensight project has journeys enabled, the server builds them from the level events you track (see "Levels and deaths"). |
 | Design suggestions | Experimental: `fetchSuggestions`. |
 | Error capture | Yes, unreleased: Objective-C exceptions and system crash reports, sent on the next launch, plus `Ravensight.log`. See "Automatic error capture". |
+| Sampled positions | Yes, since 0.8.0: `samplePositions`, off until the studio turns it on. See "Sampled positions". |
 | Screen capture, a report form, push, purchases | Not in this SDK. |
 
 ## Narrative sample
@@ -1042,7 +1088,9 @@ bounds, `rs_event_id` shape and persistence, the 8 KB cap),
 `RavensightCampaignLinkTests` covers the campaign link (sent once, kept
 after a failed session, consent, playtest runs, nothing saved), and
 `RavensightReportTests` checks every Player Reports request shape and
-refusal against a stub transport. To run the same suite on the iOS
+refusal against a stub transport, and `RavensightPositionTests` covers
+sampled positions (the interval from both answers, the cap, consent, the
+background, the getter's errors and the event as sent). To run the same suite on the iOS
 Simulator:
 
 ```bash
