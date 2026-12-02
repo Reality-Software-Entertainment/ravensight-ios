@@ -4,6 +4,15 @@
 
 ### Added
 
+- Game frames for the playtest, opt in: `Ravensight.setPlaytestFrameProvider`
+  hands the local playtest runner the game's own frames as PNG
+  (`RavensightFrame`, with `RavensightFrame(cgImage:)` to encode a
+  `CGImage`), at once or later through a callback, so the runner needs no
+  Screen Recording permission. With a time handler the hello offers
+  `frame`; frames go in pieces of 36,864 bytes. A provider that gives
+  nothing, throws, gives an image over the limits or nothing within 2,000 ms
+  answers no frame. Nothing is sent to Ravensight. Checked against the
+  `frame` section of the shared pause hook vectors.
 - The 3D view for the playtest, opt in: `Ravensight.setPlaytestViewProvider`
   returns a `RavensightView3d` (camera, optional player and level bounds, in
   metres with Y up) that only the local playtest runner reads through the

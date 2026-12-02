@@ -36,10 +36,14 @@ enum RavensightPlaytestControl {
     /// With a handler: "callback" and every capability. Without one nothing
     /// would stop: "none", "unknown" and no capabilities, whatever the game
     /// declared about unscaled time. With a view provider, "view3d" follows
-    /// "state" (vectors view3d.hello); a "none" hello never offers it.
-    static func helloMode(hasHandler: Bool, unscaledTimeStops: Bool, hasView: Bool = false) -> (pauseMode: String, unscaledTime: String, capabilities: [String]) {
+    /// "state" (vectors view3d.hello); with a frame provider, "frame" comes
+    /// last (vectors frame.hello). A "none" hello never offers either.
+    static func helloMode(hasHandler: Bool, unscaledTimeStops: Bool, hasView: Bool = false, hasFrame: Bool = false) -> (pauseMode: String, unscaledTime: String, capabilities: [String]) {
         guard hasHandler else { return ("none", "unknown", []) }
-        return ("callback", unscaledTimeStops ? "stops" : "keeps_running", hasView ? capabilities + ["view3d"] : capabilities)
+        var caps = capabilities
+        if hasView { caps.append("view3d") }
+        if hasFrame { caps.append("frame") }
+        return ("callback", unscaledTimeStops ? "stops" : "keeps_running", caps)
     }
 
     struct Control: Equatable {
@@ -204,6 +208,12 @@ final class RavensightTimeCore {
         let guardMs: Double
     }
 
+    private struct Capture {
+        let id: Int64
+        let startReal: Double
+        let slot: RavensightFrameSlot
+    }
+
     private let apply: ((Double) -> Bool)?
     private var out: [[String: Any]] = []
     private var realNow = 0.0
@@ -218,6 +228,15 @@ final class RavensightTimeCore {
     private(set) var frames: Int64 = 0
     /// The game's 3D view provider (contract section 9), or nil for none.
     var viewProvider: (() throws -> RavensightView3d?)?
+    /// The game's frame provider (contract section 11), or nil for none:
+    /// then `frame` is an unknown method.
+    var frameProvider: RavensightFrameProvider?
+    private var capture: Capture?
+    private var framePng = Data()
+    private var frameWidth = 0
+    private var frameHeight = 0
+    /// The id of the frame kept for chunks, 0 before the first capture.
+    private(set) var frameId: Int64 = 0
 
     init(initialScale: Double = 1, apply: ((Double) -> Bool)? = nil) {
         self.scale = initialScale
@@ -225,7 +244,7 @@ final class RavensightTimeCore {
         self.apply = apply
     }
 
-    var busy: Bool { return advance != nil }
+    var busy: Bool { return advance != nil || capture != nil }
     var engineScale: Double { return paused ? 0 : scale }
 
     func state() -> [String: Any] {
@@ -338,9 +357,84 @@ final class RavensightTimeCore {
                 result["view3d"] = RavensightView3dWire.answer(provider) ?? NSNull()
             }
             return ["jsonrpc": "2.0", "id": id, "result": result]
+        case "frame":
+            // Game frames (section 11): only from a game with a frame provider.
+            guard let provider = frameProvider else { return RavensightTimeCore.error(id, -32601, "unknown method") }
+            return handleFrame(id, params, provider)
         default:
             return RavensightTimeCore.error(id, -32601, "unknown method")
         }
+    }
+
+    /// {id, offset, data} of the current frame from `offset` (width, height
+    /// and bytes too for a capture).
+    private func frameChunk(_ offset: Int, withSize: Bool) -> [String: Any] {
+        var f: [String: Any] = ["id": frameId, "offset": offset]
+        if withSize {
+            f["width"] = frameWidth
+            f["height"] = frameHeight
+            f["bytes"] = framePng.count
+        }
+        let end = min(framePng.count, offset + RavensightFrameWire.chunkBytes)
+        f["data"] = RavensightFrameWire.base64(framePng, from: offset, to: end)
+        return f
+    }
+
+    /// A capture's answer: a frame in limits becomes the current one,
+    /// anything else is frame null and changes nothing.
+    private func captureAnswer(_ id: Int64, _ image: RavensightFrame?) -> [String: Any] {
+        var result = state()
+        if let image = image, RavensightFrameWire.inLimits(image) {
+            framePng = Data(image.png) // a copy with indices from 0
+            frameWidth = image.width
+            frameHeight = image.height
+            frameId += 1
+            result["frame"] = frameChunk(0, withSize: true)
+        } else {
+            result["frame"] = NSNull()
+        }
+        return ["jsonrpc": "2.0", "id": id, "result": result]
+    }
+
+    private func finishCapture(_ image: RavensightFrame?) {
+        guard let done = capture else { return }
+        capture = nil
+        done.slot.shut()
+        out.append(captureAnswer(done.id, image))
+    }
+
+    private func handleFrame(_ id: Int64, _ params: [String: Any], _ provider: RavensightFrameProvider) -> [String: Any]? {
+        let hasId = params["id"] != nil
+        let hasOffset = params["offset"] != nil
+        if hasId || hasOffset {
+            // Integers only: an integral float is an integer (section 3), 1.5 or "1" is not.
+            guard hasId, hasOffset,
+                  let n = RavensightPlaytestControl.integer(params["id"]),
+                  let k = RavensightPlaytestControl.integer(params["offset"]),
+                  frameId != 0, n == frameId, k >= 0, k < Int64(framePng.count) else {
+                return RavensightTimeCore.error(id, -32602, "id must be the current frame and offset inside it")
+            }
+            if paused && watchdogAt >= 0 { arm(timeoutMs) }
+            var result = state()
+            result["frame"] = frameChunk(Int(k), withSize: false)
+            return ["jsonrpc": "2.0", "id": id, "result": result]
+        }
+        if paused && watchdogAt >= 0 { arm(timeoutMs) }
+        let slot = RavensightFrameSlot()
+        do {
+            try provider { slot.deliver($0) }
+        } catch {
+            slot.shut()
+            return captureAnswer(id, nil)
+        }
+        let (delivered, image) = slot.take()
+        if delivered {
+            slot.shut()
+            return captureAnswer(id, image)
+        }
+        // Later: held like advance until the frame arrives or the guard runs out (checked each frame).
+        capture = Capture(id: id, startReal: realNow, slot: slot)
+        return nil
     }
 
     private func finishAdvance(cutShort: Bool) {
@@ -366,7 +460,17 @@ final class RavensightTimeCore {
             } else if realNow - a.startReal >= a.guardMs {
                 finishAdvance(cutShort: true)
             }
-        } else if paused && watchdogAt >= 0 && realNow >= watchdogAt {
+            return
+        }
+        if let c = capture {
+            let (delivered, image) = c.slot.take()
+            if delivered {
+                finishCapture(image)
+            } else if realNow - c.startReal >= RavensightFrameWire.captureGuardMs {
+                finishCapture(nil)
+            }
+        }
+        if paused && watchdogAt >= 0 && realNow >= watchdogAt {
             let refused = forceRun(scale: scale)
             watchdogAt = -1
             out.append(["jsonrpc": "2.0", "method": "auto_resumed",
@@ -377,6 +481,8 @@ final class RavensightTimeCore {
     /// The runner is gone: the game's own clock comes back.
     func disconnectRunner() {
         advance = nil
+        capture?.slot.shut()
+        capture = nil
         watchdogAt = -1
         _ = forceRun(scale: initialScale)
     }
@@ -626,6 +732,7 @@ final class RavensightPlaytestTime: @unchecked Sendable {
     private var handler: ((Double) -> Bool)?
     private var unscaledTimeStops = false
     private var viewProvider: (() throws -> RavensightView3d?)?
+    private var frameProvider: RavensightFrameProvider?
     private var channel: RavensightPlaytestChannel?
     private var manualTicks = false
     private var timer: Timer?
@@ -643,6 +750,7 @@ final class RavensightPlaytestTime: @unchecked Sendable {
               let challenge = RavensightPlaytestControl.newChallenge() else { return }
         let core = RavensightTimeCore(initialScale: 1, apply: { [unowned self] scale in self.apply(scale) })
         core.viewProvider = viewProvider
+        core.frameProvider = frameProvider
         channel = RavensightPlaytestChannel(
             port: control.port, nonce: control.nonce, runId: environment["RAVENSIGHT_PLAYTEST_RUN_ID"] ?? "",
             core: core, gameChallenge: challenge, describe: { [unowned self] in self.describe() })
@@ -665,7 +773,8 @@ final class RavensightPlaytestTime: @unchecked Sendable {
             "engine": "macOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)",
         ]
         let mode = RavensightPlaytestControl.helloMode(
-            hasHandler: handler != nil, unscaledTimeStops: unscaledTimeStops, hasView: viewProvider != nil)
+            hasHandler: handler != nil, unscaledTimeStops: unscaledTimeStops, hasView: viewProvider != nil,
+            hasFrame: frameProvider != nil)
         params["capabilities"] = mode.capabilities
         params["pause_mode"] = mode.pauseMode
         params["unscaled_time"] = mode.unscaledTime
@@ -683,6 +792,13 @@ final class RavensightPlaytestTime: @unchecked Sendable {
         lock.lock()
         viewProvider = provider
         channel?.core.viewProvider = provider
+        lock.unlock()
+    }
+
+    func setFrameProvider(_ provider: RavensightFrameProvider?) {
+        lock.lock()
+        frameProvider = provider
+        channel?.core.frameProvider = provider
         lock.unlock()
     }
 
@@ -778,6 +894,25 @@ extension Ravensight {
     /// view is offered only with a time handler. Pass nil to remove it.
     public static func setPlaytestViewProvider(_ provider: (() throws -> RavensightView3d?)?) {
         RavensightPlaytestTime.shared.setViewProvider(provider)
+    }
+
+    /// Lets the playtest runner see your game through frames your game takes
+    /// itself, so the runner needs no permission to capture the screen. The
+    /// provider gets `deliver` and calls it once with a RavensightFrame (the
+    /// whole drawable area at its pixel size, as PNG) or nil: at once, or
+    /// later from any thread, for example after the next frame is drawn.
+    /// `RavensightFrame(cgImage:)` encodes a CGImage. No frame is sent when
+    /// the provider gives nil, throws, gives a side outside 1 to 16,384
+    /// pixels or more than 16,777,216 bytes, or has not delivered within
+    /// 2,000 ms; a later or second call of `deliver` is ignored. The runner
+    /// that launched the game on this machine reads the frames over the pause
+    /// hook; nothing is sent to Ravensight. It runs on the thread that ticks
+    /// the hook (the main thread by default) and only when the runner asks.
+    /// Register it before or right after start(), next to
+    /// setPlaytestTimeHandler, so the hello offers frames; they are offered
+    /// only with a time handler. Pass nil to remove it.
+    public static func setPlaytestFrameProvider(_ provider: RavensightFrameProvider?) {
+        RavensightPlaytestTime.shared.setFrameProvider(provider)
     }
 
     /// Optional: call once a frame from your game loop with the frame's real

@@ -1046,6 +1046,64 @@ Ravensight.setPlaytestViewProvider {
   is not sent to Ravensight; only the findings the runner draws from it join
   the playtest report.
 
+### Game frames for the playtest
+
+The runner has to see your game. It can take a screenshot of the window,
+but on a Mac that needs the Screen Recording permission, which the person
+running the playtest may not have given. Your game can hand the runner its
+own frames instead: register a frame provider next to the time handler.
+
+The provider gets a `deliver` function and calls it once with a
+`RavensightFrame` (the PNG's width and height in pixels and its bytes) or
+`nil`. It may call it at once, or later from any thread, for example right
+after the next frame is drawn. `RavensightFrame(cgImage:)` encodes a
+`CGImage` as PNG at its pixel size.
+
+An AppKit view:
+
+```swift
+Ravensight.setPlaytestFrameProvider { deliver in
+    let bounds = gameView.bounds
+    guard let rep = gameView.bitmapImageRepForCachingDisplay(in: bounds) else { return deliver(nil) }
+    gameView.cacheDisplay(in: bounds, to: rep)
+    guard let png = rep.representation(using: .png, properties: [:]) else { return deliver(nil) }
+    deliver(RavensightFrame(width: rep.pixelsWide, height: rep.pixelsHigh, png: png))
+}
+```
+
+A Metal game (`MTKView` with `framebufferOnly = false`), after drawing:
+
+```swift
+var frameWanted: ((RavensightFrame?) -> Void)?
+Ravensight.setPlaytestFrameProvider { deliver in frameWanted = deliver }
+
+func draw(in view: MTKView) {
+    // ... encode the frame, commit its command buffer and call waitUntilCompleted() ...
+    if let deliver = frameWanted, let texture = view.currentDrawable?.texture {
+        frameWanted = nil
+        let image = CIImage(mtlTexture: texture, options: nil)?.oriented(.downMirrored) // Metal's rows run top down
+        let cg = image.flatMap { ciContext.createCGImage($0, from: $0.extent) }
+        deliver(cg.flatMap { RavensightFrame(cgImage: $0) })
+    }
+}
+```
+
+* Send the whole drawable area at its pixel size, as the player sees it: on
+  a Retina display a 640 by 360 point window is 1280 by 720 pixels.
+* Your game keeps drawing while the runner holds it paused, so frames work
+  while paused, and taking one does not run game time or change the pause.
+* No frame is sent when the provider gives `nil`, throws, gives a side
+  outside 1 to 16,384 pixels, no bytes or more than 16,777,216 bytes, or has
+  not delivered within 2,000 ms. A later or second call of `deliver` is
+  ignored.
+* Frames are offered only together with a time handler, and only when the
+  provider is registered by the time the runner connects. Pass `nil` to
+  remove it.
+* The provider runs only when the runner asks, on the thread that ticks the
+  hook. Only the runner that launched the game on the same Mac reads the
+  frames, over the same local channel, in pieces of 36,864 bytes. Nothing is
+  sent to Ravensight.
+
 ## What this SDK supports
 
 | Platform surface | In this SDK |
@@ -1061,7 +1119,7 @@ Ravensight.setPlaytestViewProvider {
 | Design suggestions | Experimental: `fetchSuggestions`. |
 | Error capture | Yes, unreleased: Objective-C exceptions and system crash reports, sent on the next launch, plus `Ravensight.log`. See "Automatic error capture". |
 | Sampled positions | Yes, since 0.8.0: `samplePositions`, off until the studio turns it on. See "Sampled positions". |
-| Playtest pause hook | Yes, unreleased, macOS only: `setPlaytestTimeHandler` and `playtestTimeScale`. The game applies the scale; without a handler it is not paused. Optional 3D view with `setPlaytestViewProvider`. See "Playtest pause hook (macOS)". |
+| Playtest pause hook | Yes, unreleased, macOS only: `setPlaytestTimeHandler` and `playtestTimeScale`. The game applies the scale; without a handler it is not paused. Optional 3D view with `setPlaytestViewProvider` and game frames with `setPlaytestFrameProvider`. See "Playtest pause hook (macOS)". |
 | Screen capture, a report form, push, purchases | Not in this SDK. |
 
 ## Narrative sample

@@ -576,8 +576,79 @@ final class RavensightPauseHookTests: XCTestCase {
         XCTAssertFalse(glue.isActive)
     }
 
+    func testLoopbackFramesInChunks() throws {
+        let runner = try FakeRunner()
+        defer { runner.close() }
+        let key = try XCTUnwrap(RavensightPlaytestControl.newChallenge())
+        let glue = RavensightPlaytestTime()
+        let png = Data((0..<80000).map { UInt8(($0 * 7 + 3) % 256) })
+        glue.setHandler({ _ in true }, unscaledTimeStops: false)
+        // Delivered on a later tick, as a game that reads its screen after drawing would.
+        var wanted: ((RavensightFrame?) -> Void)?
+        glue.setFrameProvider { wanted = $0 }
+        glue.startOnce(switchedOff: false, environment: env(runner.port, nonce: key), platform: "desktop")
+        let results = Results()
+        let nonce = key
+        Thread.detachNewThread {
+            defer { results.finish() }
+            guard runner.accept(), let hello = runner.readLine(), let p = hello["params"] as? [String: Any],
+                  let gc = p["game_challenge"] as? String else { return results.fail("no hello") }
+            results.hello = p
+            let rc = RavensightPlaytestControl.newChallenge()!
+            runner.write(["jsonrpc": "2.0", "id": 0, "result": [
+                "protocol": 1, "runner_proof": RavensightPlaytestControl.proof(nonce: nonce, label: "runner", challenge: gc),
+                "runner_challenge": rc]])
+            guard runner.readLine()?["method"] as? String == "hello_proof" else { return results.fail("no game proof") }
+            runner.write(["jsonrpc": "2.0", "id": 1, "method": "pause"])
+            results.pause = runner.readLine()?["result"] as? [String: Any]
+            // A capture and a state request behind it: the state waits for the capture.
+            runner.write(["jsonrpc": "2.0", "id": 2, "method": "frame"])
+            runner.write(["jsonrpc": "2.0", "id": 3, "method": "state"])
+            guard let first = runner.readLine(), RavensightPlaytestControl.integer(first["id"]) == 2,
+                  let f = (first["result"] as? [String: Any])?["frame"] as? [String: Any],
+                  let data = f["data"] as? String, var bytes = Data(base64Encoded: data) else { return results.fail("no capture") }
+            results.frames.append(f)
+            guard RavensightPlaytestControl.integer(runner.readLine()?["id"]) == 3 else { return results.fail("state not held") }
+            var id = 4
+            var offset = RavensightFrameWire.chunkBytes
+            while offset < 80000 {
+                runner.write(["jsonrpc": "2.0", "id": id, "method": "frame", "params": ["id": 1, "offset": offset]])
+                id += 1
+                guard let c = (runner.readLine()?["result"] as? [String: Any])?["frame"] as? [String: Any],
+                      let d = c["data"] as? String, let more = Data(base64Encoded: d) else { return results.fail("no chunk") }
+                results.frames.append(c)
+                bytes.append(more)
+                offset += RavensightFrameWire.chunkBytes
+            }
+            results.assembled = bytes
+            runner.write(["jsonrpc": "2.0", "id": id, "method": "frame", "params": ["id": 2, "offset": 0]])
+            results.refused = runner.readLine()?["error"] as? [String: Any]
+            Darwin.shutdown(runner.conn, SHUT_RDWR)
+        }
+        pump(glue, seconds: 15) {
+            if let deliver = wanted {
+                wanted = nil
+                deliver(RavensightFrame(width: 320, height: 200, png: png))
+            }
+            return results.isFinished && !glue.isActive
+        }
+        XCTAssertNil(results.failure)
+        XCTAssertEqual(results.hello?["capabilities"] as? [String], ["pause", "resume", "time_scale", "advance", "state", "frame"])
+        let first = try XCTUnwrap(results.frames.first)
+        XCTAssertEqual(first["width"] as? Int, 320)
+        XCTAssertEqual(first["height"] as? Int, 200)
+        XCTAssertEqual(first["bytes"] as? Int, 80000)
+        XCTAssertEqual(results.frames.count, 3)
+        XCTAssertEqual(results.assembled, png, "the runner put the same bytes back together")
+        XCTAssertEqual(results.refused?["code"] as? Int, -32602)
+        XCTAssertEqual(glue.timeScale, 1)
+    }
+
     private final class Results: @unchecked Sendable {
         var failure: String?
+        var frames: [[String: Any]] = []
+        var assembled: Data?
+        var refused: [String: Any]?
         var hello: [String: Any]?
         var pause: [String: Any]?
         var advance: [String: Any]?
