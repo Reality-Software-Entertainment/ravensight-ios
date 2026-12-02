@@ -35,10 +35,11 @@ enum RavensightPlaytestControl {
     /// hello_modes, engine_clock false: Swift has no engine clock to pause).
     /// With a handler: "callback" and every capability. Without one nothing
     /// would stop: "none", "unknown" and no capabilities, whatever the game
-    /// declared about unscaled time.
-    static func helloMode(hasHandler: Bool, unscaledTimeStops: Bool) -> (pauseMode: String, unscaledTime: String, capabilities: [String]) {
+    /// declared about unscaled time. With a view provider, "view3d" follows
+    /// "state" (vectors view3d.hello); a "none" hello never offers it.
+    static func helloMode(hasHandler: Bool, unscaledTimeStops: Bool, hasView: Bool = false) -> (pauseMode: String, unscaledTime: String, capabilities: [String]) {
         guard hasHandler else { return ("none", "unknown", []) }
-        return ("callback", unscaledTimeStops ? "stops" : "keeps_running", capabilities)
+        return ("callback", unscaledTimeStops ? "stops" : "keeps_running", hasView ? capabilities + ["view3d"] : capabilities)
     }
 
     struct Control: Equatable {
@@ -215,6 +216,8 @@ final class RavensightTimeCore {
     let initialScale: Double
     private(set) var clockMs = 0.0
     private(set) var frames: Int64 = 0
+    /// The game's 3D view provider (contract section 9), or nil for none.
+    var viewProvider: (() throws -> RavensightView3d?)?
 
     init(initialScale: Double = 1, apply: ((Double) -> Bool)? = nil) {
         self.scale = initialScale
@@ -324,8 +327,17 @@ final class RavensightTimeCore {
                               guardMs: Double(ms) / scale + RavensightTimeCore.guardExtra)
             return nil
         case "state":
+            let wantsView = params["view3d"]
+            if let w = wantsView, !RavensightPlaytestControl.isBool(w) {
+                return RavensightTimeCore.error(id, -32602, "view3d must be true or false")
+            }
             if paused && watchdogAt >= 0 { arm(timeoutMs) }
-            return ok(id)
+            var result = state()
+            // The 3D view: only with a provider; one that fails answers null.
+            if (wantsView as? Bool) == true, let provider = viewProvider {
+                result["view3d"] = RavensightView3dWire.answer(provider) ?? NSNull()
+            }
+            return ["jsonrpc": "2.0", "id": id, "result": result]
         default:
             return RavensightTimeCore.error(id, -32601, "unknown method")
         }
@@ -613,6 +625,7 @@ final class RavensightPlaytestTime: @unchecked Sendable {
     private var started = false
     private var handler: ((Double) -> Bool)?
     private var unscaledTimeStops = false
+    private var viewProvider: (() throws -> RavensightView3d?)?
     private var channel: RavensightPlaytestChannel?
     private var manualTicks = false
     private var timer: Timer?
@@ -629,6 +642,7 @@ final class RavensightPlaytestTime: @unchecked Sendable {
               let control = RavensightPlaytestControl.parse(environment["RAVENSIGHT_PLAYTEST_CONTROL"]),
               let challenge = RavensightPlaytestControl.newChallenge() else { return }
         let core = RavensightTimeCore(initialScale: 1, apply: { [unowned self] scale in self.apply(scale) })
+        core.viewProvider = viewProvider
         channel = RavensightPlaytestChannel(
             port: control.port, nonce: control.nonce, runId: environment["RAVENSIGHT_PLAYTEST_RUN_ID"] ?? "",
             core: core, gameChallenge: challenge, describe: { [unowned self] in self.describe() })
@@ -650,7 +664,8 @@ final class RavensightPlaytestTime: @unchecked Sendable {
             "sdk_version": RavensightClient.sdkVersion,
             "engine": "macOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)",
         ]
-        let mode = RavensightPlaytestControl.helloMode(hasHandler: handler != nil, unscaledTimeStops: unscaledTimeStops)
+        let mode = RavensightPlaytestControl.helloMode(
+            hasHandler: handler != nil, unscaledTimeStops: unscaledTimeStops, hasView: viewProvider != nil)
         params["capabilities"] = mode.capabilities
         params["pause_mode"] = mode.pauseMode
         params["unscaled_time"] = mode.unscaledTime
@@ -661,6 +676,13 @@ final class RavensightPlaytestTime: @unchecked Sendable {
         lock.lock()
         self.handler = handler
         self.unscaledTimeStops = unscaledTimeStops
+        lock.unlock()
+    }
+
+    func setViewProvider(_ provider: (() throws -> RavensightView3d?)?) {
+        lock.lock()
+        viewProvider = provider
+        channel?.core.viewProvider = provider
         lock.unlock()
     }
 
@@ -741,6 +763,21 @@ extension Ravensight {
     /// game moves on real time while paused.
     public static func setPlaytestTimeHandler(_ handler: @escaping (Double) -> Bool, unscaledTimeStops: Bool = false) {
         RavensightPlaytestTime.shared.setHandler(handler, unscaledTimeStops: unscaledTimeStops)
+    }
+
+    /// Offers the playtest runner your game's 3D view: the camera, the player
+    /// body and the level bounds, in metres with Y up. The runner that
+    /// launched the game on this machine reads it through the pause hook to
+    /// find a player stuck on geometry or fallen out of the world, a camera
+    /// inside a wall or upside down, and moves that make no progress. Nothing
+    /// is sent to Ravensight. Return nil when there is no 3D view right now
+    /// (a menu, a loading screen); a provider that throws counts as no view.
+    /// It runs on the thread that ticks the hook (the main thread by default)
+    /// and only when the runner asks. Register it before or right after
+    /// start(), next to setPlaytestTimeHandler, so the hello offers it; the
+    /// view is offered only with a time handler. Pass nil to remove it.
+    public static func setPlaytestViewProvider(_ provider: (() throws -> RavensightView3d?)?) {
+        RavensightPlaytestTime.shared.setViewProvider(provider)
     }
 
     /// Optional: call once a frame from your game loop with the frame's real

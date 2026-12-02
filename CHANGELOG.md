@@ -4,6 +4,11 @@
 
 ### Added
 
+- The 3D view for the playtest, opt in: `Ravensight.setPlaytestViewProvider`
+  returns a `RavensightView3d` (camera, optional player and level bounds, in
+  metres with Y up) that only the local playtest runner reads through the
+  pause hook, to find a stuck player, a fall out of the world or a camera in
+  a wall. Offered only with a time handler; nothing is sent to Ravensight.
 - The playtest pause hook, macOS only: a playtest runner on the same Mac can
   pause, slow and step the game between its playtester's decisions.
   `Ravensight.setPlaytestTimeHandler(_:unscaledTimeStops:)` gets the scale

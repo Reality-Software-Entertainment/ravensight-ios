@@ -1009,6 +1009,43 @@ let dt = realDelta * Ravensight.playtestTimeScale
   proof or anything malformed closes the channel, gives the game its own
   speed back and never reconnects.
 
+### 3D view for the playtest
+
+A 3D game can also let the runner read its camera, its player and its level
+bounds, so the playtest can spot a player stuck on geometry or fallen out of
+the world, a camera inside a wall or upside down, and moves that get nowhere.
+It is opt in: register a view provider next to the time handler.
+
+```swift
+Ravensight.setPlaytestViewProvider {
+    guard let camera = activeCamera else { return nil } // a menu, a loading screen
+    return RavensightView3d(
+        camera: .init(position: camera.position, forward: camera.forward, up: camera.up,
+                      obstructed: camera.isInsideGeometry, obstructedBy: camera.blockerName),
+        player: .init(name: "Player", position: player.position, velocity: player.velocity,
+                      grounded: player.isOnFloor, againstWall: player.hitWallSinceLastRead),
+        world: .init(min: level.boundsMin, max: level.boundsMax),
+        gamePaused: pauseMenu.isOpen)
+}
+```
+
+* Units are metres and Y is up. Each vector is three `Double`s. `forward`
+  and `up` need not be unit length; the SDK scales them. `player` and
+  `world` are optional. `gamePaused` is your own pause menu, never the
+  playtest's pause.
+* The view is offered only together with a time handler, and only when the
+  provider is registered by the time the runner connects (register both
+  before or right after `start()`). Pass `nil` to remove it.
+* Return `nil` when there is no 3D view right now. A provider that throws, or
+  a view with a number that is not finite or is more than 1,000,000 in size,
+  answers "no view" for that read, never an error. Names lose control
+  characters and are cut to 64 characters.
+* The provider runs only when the runner asks, on the thread that ticks the
+  hook. Nothing reads your game on its own.
+* Only the runner that launched the game on the same Mac reads the view. It
+  is not sent to Ravensight; only the findings the runner draws from it join
+  the playtest report.
+
 ## What this SDK supports
 
 | Platform surface | In this SDK |
@@ -1024,7 +1061,7 @@ let dt = realDelta * Ravensight.playtestTimeScale
 | Design suggestions | Experimental: `fetchSuggestions`. |
 | Error capture | Yes, unreleased: Objective-C exceptions and system crash reports, sent on the next launch, plus `Ravensight.log`. See "Automatic error capture". |
 | Sampled positions | Yes, since 0.8.0: `samplePositions`, off until the studio turns it on. See "Sampled positions". |
-| Playtest pause hook | Yes, unreleased, macOS only: `setPlaytestTimeHandler` and `playtestTimeScale`. The game applies the scale; without a handler it is not paused. See "Playtest pause hook (macOS)". |
+| Playtest pause hook | Yes, unreleased, macOS only: `setPlaytestTimeHandler` and `playtestTimeScale`. The game applies the scale; without a handler it is not paused. Optional 3D view with `setPlaytestViewProvider`. See "Playtest pause hook (macOS)". |
 | Screen capture, a report form, push, purchases | Not in this SDK. |
 
 ## Narrative sample
@@ -1098,6 +1135,7 @@ Sources/Ravensight/
   RavensightQueueStore.swift         the opt-in persisted queue file
   RavensightStats.swift              stats, delivery status and flush outcome types
   RavensightPlaytestControl.swift    the playtest pause hook (macOS): core, channel, glue
+  RavensightView3d.swift             the optional 3D view for the playtest and its encoder
   Ravensight.swift                   the static facade
   RavensightConfiguration.swift      configuration and error types
   RavensightLifecycle.swift          UIKit and AppKit notifications to the handlers
