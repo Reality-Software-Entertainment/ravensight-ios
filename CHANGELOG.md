@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- The playtest pause hook, macOS only: a playtest runner on the same Mac can
+  pause, slow and step the game between its playtester's decisions.
+  `Ravensight.setPlaytestTimeHandler(_:unscaledTimeStops:)` gets the scale
+  (0 paused) and applies it; `Ravensight.playtestTimeScale` gives the same
+  value to read each frame; `Ravensight.playtestTick(realDeltaMs:)` lets the
+  game's own loop drive it instead of the SDK's main run loop timer. A game
+  without a handler advertises nothing and is played in real time.
+- Off unless the runner's launch environment carries its control string,
+  token and run id. Loopback only, mutual HMAC-SHA256 challenge and response
+  (the secret never crosses the socket), constant-time compares; any
+  malformed line, refused proof or lost runner closes it and resumes the
+  game, and a pause always times out on its own.
+  `RavensightConfiguration.playtestControl = false` switches it off.
+
 ## [0.8.0] - 2026-11-29
 
 Sampled positions for Level heatmaps. Needs a Ravensight server that

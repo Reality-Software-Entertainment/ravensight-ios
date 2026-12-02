@@ -967,6 +967,48 @@ server can set it in the app's launch environment. With a token:
 `RavensightClient.isPlaytest` (also `isSynthetic`) says whether a token was
 found. Leave both unset in a build for real players.
 
+## Playtest pause hook (macOS)
+
+A playtest runner on the same Mac can pause your game while its playtester
+decides, slow it down, or run it for an exact stretch of game time. Swift has
+no global game clock, so this SDK cannot pause your game by itself: it holds
+the scale the runner asks for and tells your game. **A game that does not
+register the handler below is not paused**; the runner then plays it in real
+time, as before.
+
+```swift
+Ravensight.start(ingestKey: "gt_live_your_key")
+Ravensight.setPlaytestTimeHandler { scale in
+    // 0 is paused, below 1 is slow motion, 1 is normal speed.
+    gameSpeed = scale
+    return true // false refuses, and the runner is told
+}
+
+// In your update, scale your game time:
+let dt = realDelta * Ravensight.playtestTimeScale
+```
+
+* It starts only on macOS, only when the runner's launch environment holds
+  `RAVENSIGHT_PLAYTEST_CONTROL`, `RAVENSIGHT_PLAYTEST_TOKEN` and
+  `RAVENSIGHT_PLAYTEST_RUN_ID`, checked once in `start()`. A player's build
+  never has them, so it never opens a socket. iOS and tvOS builds never start
+  it. `RavensightConfiguration.playtestControl = false` switches it off.
+  Command line arguments never turn it on. It needs no ingest key.
+* Register the handler before `start()` or right after it, in the same main
+  thread turn, so the runner sees it. `unscaledTimeStops: true` tells the
+  report that nothing in your game moves on real time while paused.
+* The SDK ticks the hook from a main run loop timer, so the handler runs on
+  the main thread. If you call `Ravensight.playtestTick(realDeltaMs:)` once a
+  frame from your own loop, the timer stops and the handler runs on the
+  thread that calls it. The handler must not wait on another thread.
+* It connects only to `127.0.0.1`, and both sides prove they hold the run's
+  secret before any command is obeyed; the secret itself is never sent,
+  logged or saved. Nothing on the channel reaches Ravensight's servers.
+* A pause always ends: with no word from the runner for its timeout (30
+  seconds by default) the game resumes on its own. A lost runner, a refused
+  proof or anything malformed closes the channel, gives the game its own
+  speed back and never reconnects.
+
 ## What this SDK supports
 
 | Platform surface | In this SDK |
@@ -982,6 +1024,7 @@ found. Leave both unset in a build for real players.
 | Design suggestions | Experimental: `fetchSuggestions`. |
 | Error capture | Yes, unreleased: Objective-C exceptions and system crash reports, sent on the next launch, plus `Ravensight.log`. See "Automatic error capture". |
 | Sampled positions | Yes, since 0.8.0: `samplePositions`, off until the studio turns it on. See "Sampled positions". |
+| Playtest pause hook | Yes, unreleased, macOS only: `setPlaytestTimeHandler` and `playtestTimeScale`. The game applies the scale; without a handler it is not paused. See "Playtest pause hook (macOS)". |
 | Screen capture, a report form, push, purchases | Not in this SDK. |
 
 ## Narrative sample
@@ -1054,6 +1097,7 @@ Sources/Ravensight/
   RavensightReports.swift            Player Reports: the report value and its requests
   RavensightQueueStore.swift         the opt-in persisted queue file
   RavensightStats.swift              stats, delivery status and flush outcome types
+  RavensightPlaytestControl.swift    the playtest pause hook (macOS): core, channel, glue
   Ravensight.swift                   the static facade
   RavensightConfiguration.swift      configuration and error types
   RavensightLifecycle.swift          UIKit and AppKit notifications to the handlers
@@ -1088,7 +1132,10 @@ bounds, `rs_event_id` shape and persistence, the 8 KB cap),
 `RavensightCampaignLinkTests` covers the campaign link (sent once, kept
 after a failed session, consent, playtest runs, nothing saved), and
 `RavensightReportTests` checks every Player Reports request shape and
-refusal against a stub transport, and `RavensightPositionTests` covers
+refusal against a stub transport, `RavensightPauseHookTests` runs the pause
+hook's shared vectors (`Fixtures/pause-hook-vectors.json`, a byte-identical
+copy of the platform's file) and a real loopback handshake against a fake
+runner, and `RavensightPositionTests` covers
 sampled positions (the interval from both answers, the cap, consent, the
 background, the getter's errors and the event as sent). To run the same suite on the iOS
 Simulator:
