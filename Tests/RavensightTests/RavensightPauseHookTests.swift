@@ -113,11 +113,22 @@ final class RavensightPauseHookTests: XCTestCase {
 
     func testSessions() throws {
         let sessions = try XCTUnwrap(try vectors()["sessions"] as? [Obj])
-        XCTAssertEqual(sessions.count, 8)
+        XCTAssertEqual(sessions.count, 11)
+        XCTAssertEqual(sessions.filter { $0["handler"] as? Bool == true }.count, 3)
         for s in sessions {
             let name = s["name"] as? String ?? ""
+            // Every session runs with a recording handler; one with
+            // "handler": true lets handler_refuses steps make it refuse.
+            let hooked = s["handler"] as? Bool == true
             var applied = 1.0
-            let core = RavensightTimeCore(apply: { scale in applied = scale; return true })
+            var lastAsked: Double?
+            var refuses = false
+            let core = RavensightTimeCore(apply: { scale in
+                lastAsked = scale
+                if refuses { return false }
+                applied = scale
+                return true
+            })
             var pending: [Obj] = []
             for step in try XCTUnwrap(s["steps"] as? [Obj]) {
                 if let f = step["frame"] as? Obj {
@@ -131,6 +142,9 @@ final class RavensightPauseHookTests: XCTestCase {
                     } else if let expect = step["expect"] as? Obj, let result = expect["result"] as? Obj {
                         let got = try XCTUnwrap(answer?["result"] as? Obj, name)
                         XCTAssertTrue(contains(got, result), "\(name): \(got) vs \(result)")
+                    } else if let expect = step["expect"] as? Obj, let code = RavensightPlaytestControl.integer(expect["error"]) {
+                        let got = RavensightPlaytestControl.integer((answer?["error"] as? Obj)?["code"])
+                        XCTAssertEqual(got, code, name)
                     }
                 } else if let expected = step["expect_state"] as? Obj {
                     XCTAssertTrue(contains(core.state(), expected), "\(name): \(core.state()) vs \(expected)")
@@ -150,7 +164,16 @@ final class RavensightPauseHookTests: XCTestCase {
                     core.disconnectRunner()
                 } else if let scale = RavensightPlaytestControl.number(step["expect_engine_scale"]) {
                     XCTAssertEqual(core.engineScale, scale, accuracy: 1e-9, name)
-                    XCTAssertEqual(applied, scale, accuracy: 1e-9, "\(name): the handler saw the same scale")
+                    if !refuses {
+                        XCTAssertEqual(applied, scale, accuracy: 1e-9, "\(name): the handler saw the same scale")
+                    }
+                } else if let refuse = step["handler_refuses"] as? Bool {
+                    XCTAssertTrue(hooked, "\(name): handler_refuses needs a handler session")
+                    refuses = refuse
+                } else if let scale = RavensightPlaytestControl.number(step["expect_handler_scale"]) {
+                    XCTAssertTrue(hooked, "\(name): expect_handler_scale needs a handler session")
+                    let asked = try XCTUnwrap(lastAsked, name)
+                    XCTAssertEqual(asked, scale, accuracy: 1e-9, name)
                 } else {
                     XCTFail("\(name): unknown step \(step)")
                 }
@@ -313,6 +336,50 @@ final class RavensightPauseHookTests: XCTestCase {
         XCTAssertNotNil(viaFloat?["result"])
         let viaBool = core.handle(try! JSONSerialization.jsonObject(with: Data("{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"pause\"}".utf8)))
         XCTAssertEqual((viaBool?["error"] as? Obj)?["code"] as? Int, -32600)
+    }
+
+    func testHelloModesForACodeFirstSDK() throws {
+        let modes = try XCTUnwrap(try vectors()["hello_modes"] as? Obj)
+        let rows = try XCTUnwrap(modes["cases"] as? [Obj]).filter { $0["engine_clock"] as? Bool == false }
+        XCTAssertFalse(rows.isEmpty)
+        for row in rows {
+            let name = row["name"] as? String ?? ""
+            let handler = try XCTUnwrap(row["handler"] as? Bool, name)
+            let stops = try XCTUnwrap(row["unscaled_time_stops"] as? Bool, name)
+            let expect = try XCTUnwrap(row["expect"] as? Obj, name)
+            let mode = RavensightPlaytestControl.helloMode(hasHandler: handler, unscaledTimeStops: stops)
+            XCTAssertEqual(mode.pauseMode, expect["pause_mode"] as? String, name)
+            XCTAssertEqual(mode.unscaledTime, expect["unscaled_time"] as? String, name)
+            XCTAssertEqual(mode.capabilities, expect["capabilities"] as? [String], name)
+            // The hello itself says the same.
+            let glue = RavensightPlaytestTime()
+            if handler { glue.setHandler({ _ in true }, unscaledTimeStops: stops) } else { glue.setHandler(nil, unscaledTimeStops: stops) }
+            let p = glue.describe()
+            XCTAssertEqual(p["pause_mode"] as? String, expect["pause_mode"] as? String, name)
+            XCTAssertEqual(p["unscaled_time"] as? String, expect["unscaled_time"] as? String, name)
+            XCTAssertEqual(p["capabilities"] as? [String], expect["capabilities"] as? [String], name)
+        }
+    }
+
+    func testWatchdogEndsAPauseTheHandlerRefusesAndDoesNotRetry() throws {
+        var calls: [Double] = []
+        let core = RavensightTimeCore(apply: { scale in calls.append(scale); return scale == 0 })
+        XCTAssertNotNil(core.handle(["jsonrpc": "2.0", "id": 1, "method": "pause", "params": ["timeout_ms": 1000]])?["result"])
+        core.frame(realMs: 1000)
+        let note = try XCTUnwrap(core.take().first)
+        XCTAssertEqual(note["method"] as? String, "auto_resumed")
+        XCTAssertEqual((note["params"] as? Obj)?["handler_refused"] as? Bool, true)
+        XCTAssertFalse(core.paused)
+        XCTAssertEqual(core.engineScale, 1)
+        core.frame(realMs: 1000)
+        XCTAssertTrue(core.take().isEmpty)
+        XCTAssertEqual(calls, [0, 1], "asked once, no retry")
+        // Without a handler the notice says handler_refused false.
+        let plain = RavensightTimeCore()
+        _ = plain.handle(["jsonrpc": "2.0", "id": 1, "method": "pause", "params": ["timeout_ms": 1000]])
+        plain.frame(realMs: 1000)
+        let plainNote = try XCTUnwrap(plain.take().first)
+        XCTAssertEqual((plainNote["params"] as? Obj)?["handler_refused"] as? Bool, false)
     }
 
     func testHelloAdvertisesOnlyWithAHandler() {

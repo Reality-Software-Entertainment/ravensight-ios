@@ -17,6 +17,11 @@
   malformed line, refused proof or lost runner closes it and resumes the
   game, and a pause always times out on its own.
   `RavensightConfiguration.playtestControl = false` switches it off.
+- A timed out pause and a lost runner end the pause even when the game's
+  handler returns false: the handler is called once with the running scale,
+  `playtestTimeScale` goes back to it, and the `auto_resumed` notice says
+  `handler_refused`. Without a handler the hello says `pause_mode` `none`.
+  The game challenge comes from `SecRandomCopyBytes`.
 
 ## [0.8.0] - 2026-11-29
 

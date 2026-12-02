@@ -31,6 +31,16 @@ enum RavensightPlaytestControl {
     static let connectIntervalMs = 250.0
     static let capabilities = ["pause", "resume", "time_scale", "advance", "state"]
 
+    /// The hello's pause_mode, unscaled_time and capabilities (vectors
+    /// hello_modes, engine_clock false: Swift has no engine clock to pause).
+    /// With a handler: "callback" and every capability. Without one nothing
+    /// would stop: "none", "unknown" and no capabilities, whatever the game
+    /// declared about unscaled time.
+    static func helloMode(hasHandler: Bool, unscaledTimeStops: Bool) -> (pauseMode: String, unscaledTime: String, capabilities: [String]) {
+        guard hasHandler else { return ("none", "unknown", []) }
+        return ("callback", unscaledTimeStops ? "stops" : "keeps_running", capabilities)
+    }
+
     struct Control: Equatable {
         let port: Int
         let nonce: String
@@ -173,7 +183,9 @@ enum RavensightPlaytestControl {
 }
 
 /// The engine neutral state machine. `apply` gets the scale the game should
-/// run at (0 paused) whenever it changes and returns false to refuse it.
+/// run at (0 paused) whenever it changes and returns false to refuse it. A
+/// refused runner request changes nothing; the watchdog and a lost runner
+/// end the pause whatever `apply` answers (contract section 4, rules 1, 2).
 final class RavensightTimeCore {
     static let timeoutDefault = 30000
     static let timeoutMin = 1000
@@ -236,15 +248,27 @@ final class RavensightTimeCore {
         watchdogAt = realNow + Double(timeout)
     }
 
+    /// Asks the game's handler for `target` when it changes; true when applied.
+    private func ask(_ target: Double) -> Bool {
+        guard let apply = apply, abs(target - engineScale) > 1e-9 else { return true }
+        return apply(target)
+    }
+
     @discardableResult
     private func move(paused newPaused: Bool, scale newScale: Double) -> Bool {
-        let target = newPaused ? 0 : newScale
-        if let apply = apply, abs(target - engineScale) > 1e-9 {
-            if !apply(target) { return false }
-        }
+        if !ask(newPaused ? 0 : newScale) { return false }
         paused = newPaused
         scale = newScale
         return true
+    }
+
+    /// Asks the handler once and leaves the pause whatever it answers.
+    /// Returns whether the handler refused.
+    private func forceRun(scale newScale: Double) -> Bool {
+        let refused = !ask(newScale)
+        paused = false
+        scale = newScale
+        return refused
     }
 
     /// nil when the param is absent or valid (timeout set), else the error.
@@ -331,10 +355,10 @@ final class RavensightTimeCore {
                 finishAdvance(cutShort: true)
             }
         } else if paused && watchdogAt >= 0 && realNow >= watchdogAt {
-            move(paused: false, scale: scale)
+            let refused = forceRun(scale: scale)
             watchdogAt = -1
             out.append(["jsonrpc": "2.0", "method": "auto_resumed",
-                        "params": ["reason": "timeout", "clock_ms": clockMs] as [String: Any]])
+                        "params": ["reason": "timeout", "clock_ms": clockMs, "handler_refused": refused] as [String: Any]])
         }
     }
 
@@ -342,10 +366,7 @@ final class RavensightTimeCore {
     func disconnectRunner() {
         advance = nil
         watchdogAt = -1
-        if !move(paused: false, scale: initialScale) {
-            paused = false
-            scale = initialScale
-        }
+        _ = forceRun(scale: initialScale)
     }
 }
 
@@ -629,15 +650,10 @@ final class RavensightPlaytestTime: @unchecked Sendable {
             "sdk_version": RavensightClient.sdkVersion,
             "engine": "macOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)",
         ]
-        if handler != nil {
-            params["capabilities"] = RavensightPlaytestControl.capabilities
-            params["pause_mode"] = "callback"
-            params["unscaled_time"] = unscaledTimeStops ? "stops" : "keeps_running"
-        } else {
-            params["capabilities"] = [String]()
-            params["pause_mode"] = "none"
-            params["unscaled_time"] = "unknown"
-        }
+        let mode = RavensightPlaytestControl.helloMode(hasHandler: handler != nil, unscaledTimeStops: unscaledTimeStops)
+        params["capabilities"] = mode.capabilities
+        params["pause_mode"] = mode.pauseMode
+        params["unscaled_time"] = mode.unscaledTime
         return params
     }
 
@@ -715,7 +731,9 @@ extension Ravensight {
     /// Lets a Ravensight Playtest run pause, slow and step your game between
     /// the playtester's decisions. The handler gets the scale the game should
     /// run at (0 paused) and returns true once it applied it; false refuses
-    /// and the runner is told. Register it before or right after start(), in
+    /// the runner's request and the runner is told. A timed out pause or a
+    /// lost runner still ends: the handler is called once with the running
+    /// scale and playtestTimeScale goes back to it whatever it returns. Register it before or right after start(), in
     /// the same main thread turn, so the hello advertises it. Without a
     /// handler the game is never paused. The handler runs on the main thread,
     /// or on the thread that calls playtestTick(realDeltaMs:). It must not
