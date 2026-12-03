@@ -68,7 +68,7 @@ Or add it to your `Package.swift` yourself:
 dependencies: [
     .package(
         url: "https://github.com/Reality-Software-Entertainment/ravensight-ios.git",
-        from: "0.8.0"
+        from: "0.9.0"
     ),
 ],
 targets: [
@@ -967,6 +967,143 @@ server can set it in the app's launch environment. With a token:
 `RavensightClient.isPlaytest` (also `isSynthetic`) says whether a token was
 found. Leave both unset in a build for real players.
 
+## Playtest pause hook (macOS)
+
+A playtest runner on the same Mac can pause your game while its playtester
+decides, slow it down, or run it for an exact stretch of game time. Swift has
+no global game clock, so this SDK cannot pause your game by itself: it holds
+the scale the runner asks for and tells your game. **A game that does not
+register the handler below is not paused**; the runner then plays it in real
+time, as before.
+
+```swift
+Ravensight.start(ingestKey: "gt_live_your_key")
+Ravensight.setPlaytestTimeHandler { scale in
+    // 0 is paused, below 1 is slow motion, 1 is normal speed.
+    gameSpeed = scale
+    return true // false refuses, and the runner is told
+}
+
+// In your update, scale your game time:
+let dt = realDelta * Ravensight.playtestTimeScale
+```
+
+* It starts only on macOS, only when the runner's launch environment holds
+  `RAVENSIGHT_PLAYTEST_CONTROL`, `RAVENSIGHT_PLAYTEST_TOKEN` and
+  `RAVENSIGHT_PLAYTEST_RUN_ID`, checked once in `start()`. A player's build
+  never has them, so it never opens a socket. iOS and tvOS builds never start
+  it. `RavensightConfiguration.playtestControl = false` switches it off.
+  Command line arguments never turn it on. It needs no ingest key.
+* Register the handler before `start()` or right after it, in the same main
+  thread turn, so the runner sees it. `unscaledTimeStops: true` tells the
+  report that nothing in your game moves on real time while paused.
+* The SDK ticks the hook from a main run loop timer, so the handler runs on
+  the main thread. If you call `Ravensight.playtestTick(realDeltaMs:)` once a
+  frame from your own loop, the timer stops and the handler runs on the
+  thread that calls it. The handler must not wait on another thread.
+* It connects only to `127.0.0.1`, and both sides prove they hold the run's
+  secret before any command is obeyed; the secret itself is never sent,
+  logged or saved. Nothing on the channel reaches Ravensight's servers.
+* A pause always ends: with no word from the runner for its timeout (30
+  seconds by default) the game resumes on its own. A lost runner, a refused
+  proof or anything malformed closes the channel, gives the game its own
+  speed back and never reconnects.
+
+### 3D view for the playtest
+
+A 3D game can also let the runner read its camera, its player and its level
+bounds, so the playtest can spot a player stuck on geometry or fallen out of
+the world, a camera inside a wall or upside down, and moves that get nowhere.
+It is opt in: register a view provider next to the time handler.
+
+```swift
+Ravensight.setPlaytestViewProvider {
+    guard let camera = activeCamera else { return nil } // a menu, a loading screen
+    return RavensightView3d(
+        camera: .init(position: camera.position, forward: camera.forward, up: camera.up,
+                      obstructed: camera.isInsideGeometry, obstructedBy: camera.blockerName),
+        player: .init(name: "Player", position: player.position, velocity: player.velocity,
+                      grounded: player.isOnFloor, againstWall: player.hitWallSinceLastRead),
+        world: .init(min: level.boundsMin, max: level.boundsMax),
+        gamePaused: pauseMenu.isOpen)
+}
+```
+
+* Units are metres and Y is up. Each vector is three `Double`s. `forward`
+  and `up` need not be unit length; the SDK scales them. `player` and
+  `world` are optional. `gamePaused` is your own pause menu, never the
+  playtest's pause.
+* The view is offered only together with a time handler, and only when the
+  provider is registered by the time the runner connects (register both
+  before or right after `start()`). Pass `nil` to remove it.
+* Return `nil` when there is no 3D view right now. A provider that throws, or
+  a view with a number that is not finite or is more than 1,000,000 in size,
+  answers "no view" for that read, never an error. Names lose control
+  characters and are cut to 64 characters.
+* The provider runs only when the runner asks, on the thread that ticks the
+  hook. Nothing reads your game on its own.
+* Only the runner that launched the game on the same Mac reads the view. It
+  is not sent to Ravensight; only the findings the runner draws from it join
+  the playtest report.
+
+### Game frames for the playtest
+
+The runner has to see your game. It can take a screenshot of the window,
+but on a Mac that needs the Screen Recording permission, which the person
+running the playtest may not have given. Your game can hand the runner its
+own frames instead: register a frame provider next to the time handler.
+
+The provider gets a `deliver` function and calls it once with a
+`RavensightFrame` (the PNG's width and height in pixels and its bytes) or
+`nil`. It may call it at once, or later from any thread, for example right
+after the next frame is drawn. `RavensightFrame(cgImage:)` encodes a
+`CGImage` as PNG at its pixel size.
+
+An AppKit view:
+
+```swift
+Ravensight.setPlaytestFrameProvider { deliver in
+    let bounds = gameView.bounds
+    guard let rep = gameView.bitmapImageRepForCachingDisplay(in: bounds) else { return deliver(nil) }
+    gameView.cacheDisplay(in: bounds, to: rep)
+    guard let png = rep.representation(using: .png, properties: [:]) else { return deliver(nil) }
+    deliver(RavensightFrame(width: rep.pixelsWide, height: rep.pixelsHigh, png: png))
+}
+```
+
+A Metal game (`MTKView` with `framebufferOnly = false`), after drawing:
+
+```swift
+var frameWanted: ((RavensightFrame?) -> Void)?
+Ravensight.setPlaytestFrameProvider { deliver in frameWanted = deliver }
+
+func draw(in view: MTKView) {
+    // ... encode the frame, commit its command buffer and call waitUntilCompleted() ...
+    if let deliver = frameWanted, let texture = view.currentDrawable?.texture {
+        frameWanted = nil
+        let image = CIImage(mtlTexture: texture, options: nil)?.oriented(.downMirrored) // Metal's rows run top down
+        let cg = image.flatMap { ciContext.createCGImage($0, from: $0.extent) }
+        deliver(cg.flatMap { RavensightFrame(cgImage: $0) })
+    }
+}
+```
+
+* Send the whole drawable area at its pixel size, as the player sees it: on
+  a Retina display a 640 by 360 point window is 1280 by 720 pixels.
+* Your game keeps drawing while the runner holds it paused, so frames work
+  while paused, and taking one does not run game time or change the pause.
+* No frame is sent when the provider gives `nil`, throws, gives a side
+  outside 1 to 16,384 pixels, no bytes or more than 16,777,216 bytes, or has
+  not delivered within 2,000 ms. A later or second call of `deliver` is
+  ignored.
+* Frames are offered only together with a time handler, and only when the
+  provider is registered by the time the runner connects. Pass `nil` to
+  remove it.
+* The provider runs only when the runner asks, on the thread that ticks the
+  hook. Only the runner that launched the game on the same Mac reads the
+  frames, over the same local channel, in pieces of 36,864 bytes. Nothing is
+  sent to Ravensight.
+
 ## What this SDK supports
 
 | Platform surface | In this SDK |
@@ -982,6 +1119,7 @@ found. Leave both unset in a build for real players.
 | Design suggestions | Experimental: `fetchSuggestions`. |
 | Error capture | Yes, unreleased: Objective-C exceptions and system crash reports, sent on the next launch, plus `Ravensight.log`. See "Automatic error capture". |
 | Sampled positions | Yes, since 0.8.0: `samplePositions`, off until the studio turns it on. See "Sampled positions". |
+| Playtest pause hook | Yes, unreleased, macOS only: `setPlaytestTimeHandler` and `playtestTimeScale`. The game applies the scale; without a handler it is not paused. Optional 3D view with `setPlaytestViewProvider` and game frames with `setPlaytestFrameProvider`. See "Playtest pause hook (macOS)". |
 | Screen capture, a report form, push, purchases | Not in this SDK. |
 
 ## Narrative sample
@@ -1054,6 +1192,8 @@ Sources/Ravensight/
   RavensightReports.swift            Player Reports: the report value and its requests
   RavensightQueueStore.swift         the opt-in persisted queue file
   RavensightStats.swift              stats, delivery status and flush outcome types
+  RavensightPlaytestControl.swift    the playtest pause hook (macOS): core, channel, glue
+  RavensightView3d.swift             the optional 3D view for the playtest and its encoder
   Ravensight.swift                   the static facade
   RavensightConfiguration.swift      configuration and error types
   RavensightLifecycle.swift          UIKit and AppKit notifications to the handlers
@@ -1088,7 +1228,10 @@ bounds, `rs_event_id` shape and persistence, the 8 KB cap),
 `RavensightCampaignLinkTests` covers the campaign link (sent once, kept
 after a failed session, consent, playtest runs, nothing saved), and
 `RavensightReportTests` checks every Player Reports request shape and
-refusal against a stub transport, and `RavensightPositionTests` covers
+refusal against a stub transport, `RavensightPauseHookTests` runs the pause
+hook's shared vectors (`Fixtures/pause-hook-vectors.json`, a byte-identical
+copy of the platform's file) and a real loopback handshake against a fake
+runner, and `RavensightPositionTests` covers
 sampled positions (the interval from both answers, the cap, consent, the
 background, the getter's errors and the event as sent). To run the same suite on the iOS
 Simulator:
