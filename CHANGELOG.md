@@ -1,5 +1,42 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Game frames for the playtest, opt in: `Ravensight.setPlaytestFrameProvider`
+  hands the local playtest runner the game's own frames as PNG
+  (`RavensightFrame`, with `RavensightFrame(cgImage:)` to encode a
+  `CGImage`), at once or later through a callback, so the runner needs no
+  Screen Recording permission. With a time handler the hello offers
+  `frame`; frames go in pieces of 36,864 bytes. A provider that gives
+  nothing, throws, gives an image over the limits or nothing within 2,000 ms
+  answers no frame. Nothing is sent to Ravensight. Checked against the
+  `frame` section of the shared pause hook vectors.
+- The 3D view for the playtest, opt in: `Ravensight.setPlaytestViewProvider`
+  returns a `RavensightView3d` (camera, optional player and level bounds, in
+  metres with Y up) that only the local playtest runner reads through the
+  pause hook, to find a stuck player, a fall out of the world or a camera in
+  a wall. Offered only with a time handler; nothing is sent to Ravensight.
+- The playtest pause hook, macOS only: a playtest runner on the same Mac can
+  pause, slow and step the game between its playtester's decisions.
+  `Ravensight.setPlaytestTimeHandler(_:unscaledTimeStops:)` gets the scale
+  (0 paused) and applies it; `Ravensight.playtestTimeScale` gives the same
+  value to read each frame; `Ravensight.playtestTick(realDeltaMs:)` lets the
+  game's own loop drive it instead of the SDK's main run loop timer. A game
+  without a handler advertises nothing and is played in real time.
+- Off unless the runner's launch environment carries its control string,
+  token and run id. Loopback only, mutual HMAC-SHA256 challenge and response
+  (the secret never crosses the socket), constant-time compares; any
+  malformed line, refused proof or lost runner closes it and resumes the
+  game, and a pause always times out on its own.
+  `RavensightConfiguration.playtestControl = false` switches it off.
+- A timed out pause and a lost runner end the pause even when the game's
+  handler returns false: the handler is called once with the running scale,
+  `playtestTimeScale` goes back to it, and the `auto_resumed` notice says
+  `handler_refused`. Without a handler the hello says `pause_mode` `none`.
+  The game challenge comes from `SecRandomCopyBytes`.
+
 ## [0.8.0] - 2026-11-29
 
 Sampled positions for Level heatmaps. Needs a Ravensight server that

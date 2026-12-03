@@ -97,6 +97,13 @@ public struct RavensightConfiguration: Sendable {
     /// RAVENSIGHT_PLAYTEST_RUN_ID launch environment variable.
     public var playtestRunId: String?
 
+    /// Let a Ravensight Playtest run pause, slow and step this game between
+    /// the playtester's decisions (macOS only; see "Playtest pause hook" in
+    /// the README). It starts only when the runner's launch environment
+    /// carries its control string, token and run id, so a player's build
+    /// never opens it. false switches it off for this build.
+    public var playtestControl: Bool = true
+
     /// Capture errors automatically: an Objective-C exception that ends the
     /// app, and the system's crash reports (Swift traps and signals), both
     /// sent on the next launch as one error event each. On by default; false

@@ -239,6 +239,9 @@ public final class RavensightClient: @unchecked Sendable {
         var onMain: Bool
     }
 
+    /// The launch environment, kept for the playtest pause hook's check.
+    private let launchEnvironment: [String: String]
+
     // MARK: Creation
 
     public convenience init(configuration: RavensightConfiguration) {
@@ -267,6 +270,7 @@ public final class RavensightClient: @unchecked Sendable {
     ) {
         self.configuration = configuration
         self.transport = transport
+        self.launchEnvironment = environment
         let clock = now ?? { Int64(Date().timeIntervalSince1970 * 1000) }
         self.now = clock
         self.defaults = defaults
@@ -498,6 +502,10 @@ public final class RavensightClient: @unchecked Sendable {
     /// background (background fetch, silent push) waits for the first
     /// foreground. Safe to call once; later calls are ignored.
     public func start() {
+        // The playtest pause hook needs no key: a keyless build can still be
+        // paused. Checked once per process; off unless the runner set it up.
+        RavensightPlaytestTime.shared.startOnce(
+            switchedOff: !configuration.playtestControl, environment: launchEnvironment)
         // Inert (no key): no work queue task, no timer, no lifecycle observer.
         if isInert { return }
         let background = isBackgroundLaunch()
